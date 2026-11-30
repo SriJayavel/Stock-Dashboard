@@ -116,7 +116,7 @@ The plan separates changes into four categories:
 
 | Field | Detail |
 |-------|--------|
-| **Exact File** | `docs/compliance-audit/EXECUTIVE_SUMMARY.md`, `LEGAL_REMEDIATION_ROADMAP.md`, `frontend/public/legal/privacy-policy.md` |
+| **Exact File** | `docs/compliance-audit/EXECUTIVE_SUMMARY.md`, `LEGAL_REMEDIATION_ROADMAP.md`, `docs/legal/privacy-policy.md` |
 | **Existing Behavior** | Docs inconsistently classify `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` as "secrets" or "credentials" |
 | **Problem** | Misleading classification — these are **public configuration** (anon key is publishable by design). Only `service_role` key and `INTERNAL_REFRESH_SECRET` are secrets |
 | **Proposed Modification** | Update all docs with a clear classification table:<br>```markdown<br>| Variable | Classification | Exposure |<br>|---|---|---|<br>| VITE_SUPABASE_URL | Public config | Frontend build, Vercel env |<br>| VITE_SUPABASE_ANON_KEY | Public config (publishable) | Frontend build, Vercel env |<br>| SUPABASE_SERVICE_KEY | **Secret** | Backend only, never in frontend |<br>| INTERNAL_REFRESH_SECRET | **Secret** | Backend only, GitHub Actions secret |<br>| REDIS_URL | **Secret** | Backend only |<br>``` |
@@ -146,7 +146,7 @@ The plan separates changes into four categories:
 
 | Field | Detail |
 |-------|--------|
-| **Exact File** | `frontend/public/legal/privacy-policy.md` (Sections 2, 3, 4, 6, 9) |
+| **Exact File** | `docs/legal/privacy-policy.md` (Sections 2, 3, 4, 6, 9) |
 | **Existing Behavior** | Privacy policy states watchlist/notes/alerts/preferences stored in **browser localStorage only, not synced, not transmitted to servers** (Section 3). **Verified accurate** by code inspection (`frontend/src/watchlist.js`, `notebook.js`, `alerts.js`, `chart.js` all use `localStorage` with user-namespaced keys). Auth data (email, password hash, session tokens) goes to **Supabase Auth only**. No backend database stores user watchlists/notes. No AI conversations exist in codebase. |
 | **Problem** | Policy is accurate but should explicitly distinguish **Supabase (processor)** vs **Mara backend (controller, no user data)** vs **localStorage (user device)** |
 | **Proposed Modification** | Enhance Section 3 "Where Your Data Is Stored" with explicit three-column table:<br>```markdown<br>| Data Category | Storage Location | Controller / Processor |<br>|---|---|---|<br>| Email, password hash, session tokens | Supabase Auth (US/EU) | Supabase = Processor, Mara = Controller |<br>| Watchlist, notes, alerts, preferences | Browser localStorage (your device) | Mara = Controller, **no processor** |<br>| API keys (user-provided) | Browser localStorage (your device) | Mara = Controller, **no processor** |<br>| Market data cache | Mara backend (Redis + memory) | Mara = Controller, **no personal data** |<br>```<br>Also add to Section 4: "Mara's market-data API does not receive or store your watchlist, notes, or alerts." |
@@ -176,7 +176,7 @@ The plan separates changes into four categories:
 
 | Field | Detail |
 |-------|--------|
-| **Exact File** | `backend/main.py` line 224; `frontend/public/legal/privacy-policy.md` Section 9; `frontend/public/legal/terms-and-conditions.md` Section 13 |
+| **Exact File** | `backend/main.py` line 224; `docs/legal/privacy-policy.md` Section 9; `docs/legal/terms-and-conditions.md` Section 13 |
 | **Existing Behavior** | Returns `grievance@mara-financial.com` (placeholder) |
 | **Problem** | DPDP Section 12 requires **actual** grievance officer contact |
 | **Proposed Modification** | Replace with real email/name before public launch. Document in `docs/OPERATIONS.md` |

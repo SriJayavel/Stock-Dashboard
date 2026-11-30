@@ -75,9 +75,9 @@ The following were implemented as part of Phase 1 remediation:
 
 | Item | Status | Location |
 |------|--------|----------|
-| Terms and Conditions | ✅ PUBLISHED | `frontend/public/legal/terms-and-conditions.html` + `.md` |
-| Privacy Policy | ✅ PUBLISHED | `frontend/public/legal/privacy-policy.html` + `.md` |
-| Risk Disclosure | ✅ PUBLISHED | `frontend/public/legal/risk-disclosure.html` + `.md` |
+| Terms and Conditions | ✅ PUBLISHED | `frontend/public/legal/terms-and-conditions.html` and source `docs/legal/terms-and-conditions.md` |
+| Privacy Policy | ✅ PUBLISHED | `frontend/public/legal/privacy-policy.html` and source `docs/legal/privacy-policy.md` |
+| Risk Disclosure | ✅ PUBLISHED | `frontend/public/legal/risk-disclosure.html` and source `docs/legal/risk-disclosure.md` |
 | Grievance Officer endpoint | ✅ PUBLISHED | `GET /legal/grievance` (backend/main.py) |
 | Legal document links | ✅ ADDED | Footer of `frontend/index.html` |
 | Data source attribution | ✅ ADDED | Footer of `frontend/index.html` + Telemetry Feed metric in `frontend/src/main.js` |
