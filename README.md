@@ -1,28 +1,41 @@
 # MARA · Equities research terminal
 
-Research Indian and global equities, compare market benchmarks, and inspect price action in a custom Canvas chart.
+MARA is a browser-based workspace for researching Indian and global equities, comparing benchmarks, and analyzing price history with a custom Canvas chart.
 
-[Open the live demo](https://mara-stock-terminal.vercel.app/) · [Engineering benchmarks](BENCHMARKS.md)
+[Open the hosted demo](https://mara-stock-terminal.vercel.app/) · [Engineering benchmarks](BENCHMARKS.md)
 
-![MARA Markets with synchronized quotes and provenance markers](frontend/tests/visual.spec.js-snapshots/markets-dark-win32.png)
+![MARA Markets showing synthetic benchmark quotes, day ranges, and intraday sparklines](docs/assets/mara-markets.png)
 
 [Interface design and Markets before-and-after](docs/design.md) · [Workspace screenshots](frontend/tests/visual.spec.js-snapshots/) · [Demo GIF](docs/assets/mara-demo.gif)
 
-[![CI](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml)
+[![CI](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml)
+
+## What you can do
+
+| Workspace | Workflow |
+| --- | --- |
+| Markets | Browse benchmarks, sectors, and the international stock directory. Open a quote's provenance to see its source and timestamp. |
+| Discover | Build screening rules, sort the results, and export matching rows. |
+| Analyze | Inspect candles and volume, add technical studies and drawings, and export the chart. |
+| Compare | Align benchmark histories on common trading sessions and scrub the shared timeline. |
+| Research | Review company fundamentals, earnings, and news context. Keep per-symbol notes and test EMA crossover or RSI mean-reversion strategies on historical candles. |
+| Monitor | Maintain a watchlist and create browser-based price alerts. |
 
 ## Run the demo
 
-The demo loads bundled market fixtures and works without accounts, API keys, or a backend. Start with Markets, press **Ctrl+K** or **⌘K** to find TCS or AAPL, then press **?** for the keyboard shortcuts. Append `?freeze=1` before the hash route to freeze simulated prices.
+Use Git and Node.js 22.12 or newer with npm. CI and Docker use Node.js 24. The demo works without accounts, API keys, or a backend once the frontend is built.
 
 ```bash
 git clone https://github.com/SriJayavel/Stock-Dashboard.git
 cd Stock-Dashboard/frontend
 npm ci
-npm run build
+npm run build:demo
 npm run preview
 ```
 
-Open the local URL printed by Vite.
+Open the URL printed by Vite. From Markets, press **Ctrl+K** or **⌘K** to find TCS or AAPL. Press **?** for the keyboard shortcuts. Add `?freeze=1` before the hash route to freeze simulated prices.
+
+The stock directory includes reference listings. Covered demo symbols have synthetic quotes and histories. Other directory entries show **Listing only**. The source files and snapshot coverage are documented in the [stock directory guide](docs/equity-directory.md).
 
 ## Architecture
 
@@ -31,8 +44,8 @@ flowchart LR
     Client["MARA browser client"] --> API["FastAPI"]
     API --> Service["Feature service"]
     Service --> L1["L1 · in-memory TTL cache"]
-    L1 -->|"miss"| L2["L2 · Upstash Redis"]
-    L2 -->|"cache refill"| Adapter["Market data adapter"]
+    Service -->|"optional shared cache"| L2["L2 · Upstash Redis"]
+    Service -->|"provider reads and refreshes"| Adapter["Market data adapter"]
     Adapter --> Providers["NSE and yfinance"]
     Client -.->|"demo build"| Fixtures["Bundled synthetic fixtures"]
 ```
@@ -47,18 +60,11 @@ The architecture decision records explain the [domain and adapter boundaries](do
 | Cache | TTLCache and Upstash Redis | Fast local reads with a shared second tier |
 | Verification | pytest, Node test runner, Playwright | Contracts, deterministic series, and browser workflows |
 
-## Measured results
-
-- **L1 workload throughput** was 8,245.8 requests/sec in a sequential in-process simulation. **L1 lookup latency** was 0.0094 ms at p95. The first measurement includes workload generation and bookkeeping.
-- **Simulated cache hit rate** was 94.85% across 2,000 requests with popularity weights `[0.25, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05, 0.025, 0.025]` and the most popular symbols prewarmed.
-- **Indicator formula checks** recorded max absolute error below 1e-12 (measured maximum 5.6843e-13). The independent pandas check used the bundled AAPL and TCS histories.
-- **Provider fallback** passed a simulation with injected HTTP 403 and timeout errors at the primary quote adapter.
-
-Run `npm run benchmark` from the repository root after installing `backend/requirements.txt`. [BENCHMARKS.md](BENCHMARKS.md) records the machine, commands, and raw results.
+The benchmark suite covers an in-process cache workload, indicator agreement with an independent pandas reference, and provider fallback under injected failures. Run `npm run benchmark` from the repository root after installing `backend/requirements.txt`. See [BENCHMARKS.md](BENCHMARKS.md) for measured results and methodology.
 
 ## Run the full stack
 
-From the repository root:
+Use Python 3.11 or newer. From the repository root, preferably in a virtual environment:
 
 ```bash
 python -m pip install -r backend/requirements.txt
@@ -73,9 +79,24 @@ npm ci
 npm run dev
 ```
 
-Vite proxies API and WebSocket requests to the local backend. The Dockerfile packages the provider-backed build. A separately hosted frontend can use `npm run build:live` with `VITE_API_BASE_URL` set to the FastAPI origin. The scheduled cache warmer calls the protected refresh endpoint to populate market snapshots.
+Open the URL printed by Vite. The development server proxies API and WebSocket requests to the local backend on port 8080. FastAPI exposes its schema at [localhost:8080/docs](http://localhost:8080/docs). Provider-backed features need network access to the upstream data services. The batch quote endpoint returns cached values and marks cache misses as pending.
 
-For live headlines in **Research → News**, set `MARKETAUX_API_TOKEN` in the FastAPI environment. MARA queries the last 30 days for the selected listing only when News opens. It caches results per listing for 15 minutes. Use a provider account appropriate for your deployment. The public demo uses the archive and stock-specific source links.
+### Deployment configuration
+
+| Setting | Where to set it |
+| --- | --- |
+| `VITE_API_BASE_URL` | Frontend build environment when hosting a live frontend separately. Run `npm run build:live`. |
+| `CORS_ORIGINS` | Backend environment. Allow the separately hosted frontend origin using a comma-separated list or JSON array. |
+| `SUPABASE_URL`, `SUPABASE_KEY` | Backend environment for account verification. Required with `ENVIRONMENT=production`. |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Frontend build environment when enabling account sign-in. Use the public project URL and browser key. |
+| `SUPABASE_SERVICE_KEY` | Backend environment for administrative operations when needed. |
+| `INTERNAL_REFRESH_SECRET` | Backend environment. Set a strong secret in production and use the same value in the scheduled cache warmer. |
+| `REDIS_URL` | Optional backend environment setting for shared cache storage. Without it, each process uses its in-memory cache. |
+| `MARKETAUX_API_TOKEN` | Optional backend environment setting for live headlines in **Research → News**. |
+
+The [Dockerfile](Dockerfile) builds the provider-backed frontend and serves it with FastAPI. For a static demo deployment on Vercel, select Node.js 24 and use the included [Vercel configuration](vercel.json). Frontend `VITE_*` values are embedded in the client bundle. Keep provider tokens, Redis credentials, service-role keys, and the refresh secret in the backend environment.
+
+The optional cache warmer calls the protected refresh endpoint. Its GitHub Actions configuration uses `BACKEND_API_URL`, `INTERNAL_REFRESH_SECRET`, `SUPABASE_URL`, and `SUPABASE_KEY` repository secrets. The optional account deployment and its database health check are described in the [Supabase account setup guide](docs/supabase-account-setup.md).
 
 ## Development
 
@@ -94,7 +115,7 @@ python -m pip install -r backend/requirements.txt pytest pytest-asyncio
 python -m pytest
 ```
 
-Run the frontend checks against the built demo. The local Playwright run uses Google Chrome.
+Run the frontend checks against the built demo. Local Playwright runs use installed Google Chrome. CI installs Chromium.
 
 ```bash
 cd frontend
@@ -106,13 +127,9 @@ npm run build:demo
 npm run test:demo
 ```
 
+From the repository root, run `python scripts/verify_frontend_secrets.py` to scan the built bundle for backend secrets.
+
 From the repo root, use `npm run gen:demo` to regenerate the seeded market snapshot and benchmark histories. Use `node scripts/gen-stock-candles.cjs --candles-only` to regenerate the stock candles and their matching quote fixtures.
-
-## What I would do next
-
-- Extend the typed contract between API responses and workstation views.
-- Virtualize the screener table for larger universes.
-- Add provider-specific timing and cache hit metrics to the refresh worker.
 
 ## Data and compliance
 
@@ -122,4 +139,4 @@ See the [data and compliance note](docs/compliance.md) for provider terms and re
 
 ## License
 
-MIT. Third-party data and assets keep their own terms.
+MARA's source code is available under the [MIT License](LICENSE). Third-party data and assets keep their own terms.

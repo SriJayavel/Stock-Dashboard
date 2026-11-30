@@ -1,7 +1,7 @@
 # ============================================================================
 # Stage 1: Build Frontend Assets (Vite Production Distribution)
 # ============================================================================
-FROM node:20-slim AS frontend-builder
+FROM node:24-slim AS frontend-builder
 WORKDIR /app/frontend
 ARG VITE_SUPABASE_URL
 ARG VITE_SUPABASE_ANON_KEY

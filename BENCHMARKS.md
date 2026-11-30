@@ -1,18 +1,18 @@
 # MARA benchmarks
 
-Run on 2026-11-22 UTC with AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx, Windows_NT 10.0.19045 (Windows 10 Pro), Python 3.14.2 and Node v24.15.0.
+Run on 2026-11-30 UTC with AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx, Windows_NT 10.0.19045 (Windows 10 Pro), Python 3.14.2 and Node v24.15.0.
 
 Run `npm run benchmark` from the repository root to regenerate this report. It uses NumPy and pandas from `backend/requirements.txt`.
 
 | Measurement | Result | Scope |
 | --- | --- | --- |
-| Simulated L1 workload throughput | 8,245.8 requests/sec | One process and one sequential asyncio worker, 2,000 iterations. Wall-clock time includes NumPy symbol sampling, cache lookups, and bookkeeping. No HTTP, Redis, or serialization. |
-| In-process L1 lookup latency | p50 0.0049 ms · p90 0.0077 ms · p95 0.0094 ms · p99 0.0184 ms | Same worker and iterations. Per-request clock surrounds the awaited memory cache lookup. No HTTP, Redis, symbol sampling, or serialization. |
-| Simulated hit rate | 94.85% (1,897 hits / 103 misses) | Eight prewarmed symbols out of ten. No production traffic. |
+| Simulated L1 workload throughput | 15,691.0 requests/sec | One process and one sequential asyncio worker, 2,000 iterations. Wall-clock time includes NumPy symbol sampling, cache lookups, and bookkeeping. No HTTP, Redis, or serialization. |
+| In-process L1 lookup latency | p50 0.0033 ms · p90 0.0056 ms · p95 0.0066 ms · p99 0.0102 ms | Same worker and iterations. Per-request clock surrounds the awaited memory cache lookup. No HTTP, Redis, symbol sampling, or serialization. |
+| Simulated hit rate | 95.15% (1,903 hits / 97 misses) | Eight prewarmed symbols out of ten. No production traffic. |
 | Indicator formula checks | 5.6843e-13 max absolute error | SMA, EMA, and Bollinger series checks, plus an RSI bounds check. Bollinger reuses the app’s helpers. See the independent pandas check below. |
 | Provider fallback | Passed | Offline composite quote routing with injected HTTP 403 and timeout errors. L1 was checked separately in isolation. |
 
-The workload samples a fixed, power-law-style popularity profile with weights `[0.25, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05, 0.025, 0.025]`. If each uncached lookup required an upstream call, the simulated reduction versus no cache would be (2,000 − 103) ÷ 2,000 = 1,897 ÷ 2,000 = 94.85%. The previous “over 88%” figure had no separate measurement in this harness. The script uses unseeded sampling, so timings and hit counts vary.
+The workload samples a fixed, power-law-style popularity profile with weights `[0.25, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05, 0.025, 0.025]`. If each uncached lookup required an upstream call, the simulated reduction versus no cache would be (2,000 − 97) ÷ 2,000 = 1,903 ÷ 2,000 = 95.15%. The previous “over 88%” figure had no separate measurement in this harness. The script uses unseeded sampling, so timings and hit counts vary.
 
 The failover simulation covers composite single-quote routing. It does not exercise a Redis disconnect or measure circuit-breaker state transitions.
 
@@ -23,15 +23,15 @@ The failover simulation covers composite single-quote routing. It does not exerc
  🚀 APEX FINANCIAL TERMINAL — CACHE BENCHMARK RESULTS
 =================================================================
  Total Requests:      2,000
- Total Duration:      0.2425 seconds
- Throughput:          8,245.8 requests/sec
- Cache Hit Rate:      94.85% (1,897 hits / 103 misses)
+ Total Duration:      0.1275 seconds
+ Throughput:          15,691.0 requests/sec
+ Cache Hit Rate:      95.15% (1,903 hits / 97 misses)
 -----------------------------------------------------------------
  Latency Distribution (L1 In-Memory):
-   p50 (Median):      0.0049 ms
-   p90:               0.0077 ms
-   p95:               0.0094 ms
-   p99:               0.0184 ms
+   p50 (Median):      0.0033 ms
+   p90:               0.0056 ms
+   p95:               0.0066 ms
+   p99:               0.0102 ms
 =================================================================
 ```
 
