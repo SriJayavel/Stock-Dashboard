@@ -2,6 +2,8 @@
 **Audit Date:** November 7, 2026
 **Jurisdiction:** India
 
+This records the November 7 audit and its remediation history. See [MARA data and compliance](../compliance.md) for the current public demo scope and [published policy sources](../legal/) for the current documents.
+
 ---
 
 ## KEY FINDINGS

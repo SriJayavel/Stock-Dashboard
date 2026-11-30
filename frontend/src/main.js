@@ -6086,31 +6086,32 @@ function renderBenchmarkSkeleton(tableBody) {
     .map(
       (item) => `
       <tr class="benchmark-row skeleton-row" data-sym="${item.symbol}">
-        <td>
+        <td class="col-region">
           <div class="region-badge">
             <span class="region-tag ${item.tagClass}">${item.tag}</span>
             <span>${item.region}<small class="market-session-label">SYNCING...</small></span>
           </div>
         </td>
-        <td>
+        <td class="col-name">
           <strong style="color: var(--text); font-weight: 600;">${item.name}</strong>
         </td>
-        <td>
+        <td class="col-symbol">
           <span style="font-family: var(--font-mono); color: var(--accent); font-size: 11.5px; font-weight: 600;">${item.symbol}</span>
         </td>
-        <td class="text-right">
+        <td class="col-price text-right">
           <div class="benchmark-skeleton-pill"></div>
         </td>
-        <td class="text-right">
+        <td class="col-change text-right">
           <div class="benchmark-skeleton-pill short"></div>
         </td>
-        <td class="text-right">
+        <td class="col-pct text-right">
           <div class="benchmark-skeleton-pill short"></div>
         </td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
-        <td><div class="benchmark-skeleton-bar"></div></td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-high text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-low text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-range"><div class="benchmark-skeleton-bar"></div></td>
+        <td class="col-sparkline"><div class="benchmark-skeleton-bar"></div></td>
+        <td class="col-updated text-right"><div class="benchmark-skeleton-pill short"></div></td>
       </tr>
     `
     )

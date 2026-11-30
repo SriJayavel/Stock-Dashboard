@@ -6,8 +6,8 @@ Mara uses Supabase Auth email/password accounts. No social sign-in provider or O
 
 1. **Supabase:** create the project, enable Email under Auth providers, turn off other providers, and copy the Project URL plus anon/publishable key. Keep email confirmation enabled and configure SMTP before launch. Apply the `mara_healthcheck()` SQL migration described below.
 2. **Upstash:** create the Redis database and copy its `REDIS_URL`.
-3. **Vercel:** import the repository with the project root set to the repository root. `vercel.json` defines the Vite frontend and FastAPI backend as services; set `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `ENVIRONMENT=production`, a generated `INTERNAL_REFRESH_SECRET`, `REDIS_URL`, `SUPABASE_URL`, and `SUPABASE_KEY` in the Vercel project environment. Leave `VITE_API_BASE_URL` unset so the browser uses the same-origin `/api` route.
-4. **GitHub Actions:** add `INTERNAL_REFRESH_SECRET` (matching Vercel), `BACKEND_API_URL` set to the Vercel deployment origin (for example, `https://your-project.vercel.app`), `SUPABASE_URL`, and `SUPABASE_KEY` as repository secrets.
+3. **Hosting.** Follow the [provider-backed deployment instructions](deployment.md#provider-backed-hosting) for the Docker image or separate frontend and backend hosts. The repository's Vercel configuration serves the public synthetic demo.
+4. **GitHub Actions.** If you run the cache warmer, set `BACKEND_API_URL` to the FastAPI origin and use the same `INTERNAL_REFRESH_SECRET` as the backend. Add the public Supabase values for the optional database ping.
 
 ## Supabase project
 
@@ -26,13 +26,13 @@ Frontend build variables:
 
 - `VITE_SUPABASE_URL`: Supabase Project URL
 - `VITE_SUPABASE_ANON_KEY`: Supabase anon/publishable key (safe to expose in a browser)
-- `VITE_API_BASE_URL`: optional separate backend HTTPS origin; leave unset for the Vercel services deployment so `/api` uses the same Vercel origin, and leave empty locally to use Vite's API proxy
+- `VITE_API_BASE_URL` is the backend HTTPS origin for separately hosted frontends. Leave it empty for same-origin Docker hosting or the local Vite proxy.
 
 Backend runtime variables:
 
 - `SUPABASE_URL`: same Supabase Project URL
 - `SUPABASE_KEY`: same anon/publishable key, used to validate access tokens with Supabase Auth
-- `CORS_ORIGINS`: comma-separated exact origins for separate frontend/backend deployments; same-origin Vercel service routing does not require cross-origin API access
+- `CORS_ORIGINS` is the list of exact frontend origins used for separate deployments.
 
 For the Docker build, pass the frontend values as build arguments:
 
@@ -54,7 +54,7 @@ Apply [`20260929000000_mara_healthcheck.sql`](../supabase/migrations/20260929000
 Add these repository Actions secrets:
 
 - `INTERNAL_REFRESH_SECRET`: the same generated secret configured on Vercel
-- `BACKEND_API_URL`: the Vercel deployment origin (e.g. `https://your-project.vercel.app`)
+- `BACKEND_API_URL`: the FastAPI deployment origin
 - `SUPABASE_URL`: the Supabase Project URL
 - `SUPABASE_KEY`: the anon JWT or publishable key; the workflow sends it only as `apikey`
 

@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 
 const workspaces = {
-  markets: ['/markets', '#markets-indices-table .benchmark-row'],
-  discover: ['/discover', '#screener-table-body tr[data-symbol]'],
+  markets: ['/markets', '#markets-indices-table .benchmark-row:not(.skeleton-row)'],
+  discover: ['/discover', '#discover-stock-directory .provenance-trigger'],
   analyze: ['/symbol/TCS.NS/chart', '#tv-leg-provenance .provenance-trigger'],
   compare: ['/compare/TCS.NS', '.correlation-table:not(.skeleton-table) tbody tr'],
   research: ['/research/TCS.NS/overview', '#research-latest-quarter'],

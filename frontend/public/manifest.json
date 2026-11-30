@@ -32,17 +32,17 @@
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     },
     {
-      "name": "Screener",
-      "short_name": "Screener",
+      "name": "Discover",
+      "short_name": "Discover",
       "description": "Dynamic multi-rule stock screener",
-      "url": "/#/screener",
+      "url": "/#/discover",
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     },
     {
       "name": "Analyze",
       "short_name": "Analyze",
       "description": "Chart analysis workstation",
-      "url": "/#/analyze",
+      "url": "/#/symbol/TCS.NS/chart",
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     }
   ]

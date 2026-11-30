@@ -20,7 +20,7 @@ The failover simulation covers composite single-quote routing. It does not exerc
 
 ```text
 =================================================================
- 🚀 APEX FINANCIAL TERMINAL — CACHE BENCHMARK RESULTS
+ MARA — CACHE BENCHMARK RESULTS
 =================================================================
  Total Requests:      2,000
  Total Duration:      0.1275 seconds

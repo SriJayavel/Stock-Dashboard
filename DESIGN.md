@@ -1,4 +1,6 @@
-# MARA design system for Stitch
+# MARA design brief for Stitch
+
+This brief records the original redesign direction. See the [implemented interface and screenshots](docs/design.md) for the current palette, typography, and workspace layouts.
 
 ## 1. Visual theme and atmosphere
 

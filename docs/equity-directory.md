@@ -2,7 +2,7 @@
 
 Markets and Discover share a static listing snapshot. Search, listing-market filters, sorting, and 25-row pagination run in the browser. Global symbol search also uses the snapshot. The existing reference directory supplies selected listings in additional markets.
 
-The snapshot contains identifiers and company names. It does not contain quotes. Live mode checks the existing cache-only batch endpoint when the user selects **Check cached quotes**. Each request is limited to the current page. Demo mode uses synthetic quotes and history for the existing demo symbols. Other demo rows show **Listing only**.
+The snapshot contains identifiers and company names. Live mode checks the cache-only batch endpoint when the user selects **Check cached quotes**. Each request covers the current page. Demo mode loads available synthetic quotes automatically, ranks covered listings first by default, and offers a **With synthetic quote and chart** filter. Rows outside synthetic coverage show **Listing only**.
 
 ## Source files
 
