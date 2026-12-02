@@ -1,23 +1,33 @@
+import { archivedCompanyDisclosures, renderAttributedNews } from './research-news.js';
+import { marketSessions } from './market-sessions.js';
+import { sparklineSvg } from './sparkline.js';
+import { mountBenchmarkComparison } from './benchmark-comparison.js';
+import { internationalEquities, internationalMarket } from './equity-directory.js';
+import { marketQuotes, quoteMovement, quotePrice } from './market-quotes.js';
+import { escapeHtml, provenance, setupProvenance } from './provenance.js';
+import { roundPrice, seededRandom, walkStep } from './demo/simulator.js';
 /**
  * Mara - Frontend Controller
  * Reactive orchestration of Lightweight Charts, valuation matrices,
  * multi-asset macro categories, persistent watchlist, and resilient API handling.
  */
 
-import { api, isDemoMode, isShowcaseBuild, marketWS, setDemoMode } from './api.js';
-import { TerminalChart } from './chart.js';
+import { api, hasDemoEquityHistory, isDemoMode, isShowcaseBuild, marketWS, setDemoMode } from './api.js';
 import { watchlist } from './watchlist.js';
 import { alertsManager } from './alerts.js';
 import { ResearchNotebook } from './notebook.js';
 import { ResearchReportGenerator } from './report_generator.js';
-import { screenerBuilder, SCREENER_METRICS } from './screener_builder.js';
-import { Backtester } from './backtester.js';
+import { mountDiscover } from './discover.js';
+import { searchListedEquities } from './listed-equities.js';
+import { mountStockDirectory } from './stock-directory.js';
+import { cancelBacktest, executeBacktest, setupBacktestTrace } from './backtest-run.js';
 import {
   INDICATOR_REGISTRY,
   getAllIndicators,
   getIndicatorsByGroup,
   getIndicatorDefinition,
   hasValidVolume,
+  searchIndicators,
 } from './indicators.js';
 import { router } from './router.js';
 import { auth, getAccountStorageKey } from './auth.js';
@@ -36,45 +46,34 @@ if (typeof window !== 'undefined') {
 }
 
 let chartInstance = null;
+let chartSetup;
 let currentSymbol = null;
 let currentTimeframe = '1y';
 let currentActiveWorkspace = 'analyze';
+let workspaceRun = 0;
+let unmountBenchmarkComparison;
+let routeRun = 0;
+let chartRequest;
+let stockRequest;
+let discover;
+let marketDirectory;
+let updatesPaused = false;
+let chartWorkerRun = 0;
+let chartWorkerRequest;
+let marketStreamRun = 0;
+let correlationRun = 0;
+let syncDemoSchedule = () => {};
 let currentAnalyzeTab = 'chart';
-let currentResearchTab = 'news';
+let currentResearchTab = 'overview';
+let researchLoadState = 'loading';
+let researchNewsState;
+let researchNewsRequest;
 let currentMonitorTab = 'watchlist';
 let currentActiveTab = 'chart';
 let currentMacroCategory = 'Indices';
 let marketDataCache = null;
 let currentResearchData = null;
 let currentDeepResearchData = null;
-
-// ===== PHASE 1: Unified Drawer Context/Manager =====
-// Single active drawer state manager
-const DrawerContext = {
-  activeDrawer: null,
-  drawers: ['watchlist-drawer', 'mara-context-panel'],
-
-  setActive(drawerId) {
-    if (this.activeDrawer && this.activeDrawer !== drawerId) {
-      this.closeActive();
-    }
-    this.activeDrawer = drawerId;
-  },
-
-  closeActive() {
-    if (this.activeDrawer) {
-      const drawer = document.getElementById(this.activeDrawer);
-      if (drawer) {
-        drawer.classList.remove('open');
-      }
-      this.activeDrawer = null;
-    }
-  },
-
-  isActive(drawerId) {
-    return this.activeDrawer === drawerId;
-  }
-};
 
 // Market snapshot deduplication hook
 function useMarketSnapshot() {
@@ -113,9 +112,9 @@ function useMarketSnapshot() {
 }
 let currentV4Data = null;
 let currentCandles = [];
+let dailyPriceContext;
 let showChartEvents = true;
 let activeCorrelationPeriod = '1y';
-let currentScreenerAssets = [];
 let currentOverviewData = null;
 let searchRequestSeq = 0;
 let lastMarketOverviewFetchTime = 0;
@@ -148,22 +147,16 @@ let staleCheckTimer = null;
 
 // Centralized Financial Currency Formatter
 export function getCurrencySymbol(symbol = '', currency = '') {
-  if (currency === 'INR' || (typeof symbol === 'string' && (symbol.endsWith('.NS') || symbol.endsWith('.BO')))) {
-    return '₹';
-  }
-  if (currency === 'EUR' || (typeof symbol === 'string' && (symbol.endsWith('.DE') || symbol.endsWith('.PA')))) {
-    return '€';
-  }
-  if (currency === 'GBP' || (typeof symbol === 'string' && symbol.endsWith('.L'))) {
-    return '£';
-  }
-  if (currency === 'JPY' || (typeof symbol === 'string' && symbol.endsWith('.T'))) {
-    return '¥';
-  }
-  return '$';
+  const ticker = typeof symbol === 'string' ? symbol : '';
+  const units = currency || internationalMarket(ticker)?.[2] || (/\.(NS|BO)$/.test(ticker) ? 'INR' : 'USD');
+  const unitsSymbol = {
+    INR: '₹', USD: '$', EUR: '€', GBP: '£', JPY: '¥', HKD: 'HK$', CAD: 'CA$', AUD: 'A$',
+    NZD: 'NZ$', KRW: '₩', CNY: 'CN¥', TWD: 'NT$', SGD: 'S$', BRL: 'R$', MXN: 'MX$',
+  };
+  return Object.hasOwn(unitsSymbol, units) ? unitsSymbol[units] : units + ' ';
 }
 
-export function formatCurrencyValue(val, symbol = '', currency = '', state = null) {
+export function formatCurrencyValue(val, symbol = '', currency = '', state = null, precision) {
   if (val == null || isNaN(val)) {
     if (state) {
       return `<span class="data-${state}">—</span>`;
@@ -171,7 +164,7 @@ export function formatCurrencyValue(val, symbol = '', currency = '', state = nul
     return '—';
   }
   const sym = getCurrencySymbol(symbol, currency);
-  const decimals = (typeof symbol === 'string' && symbol.includes('=X')) ? 4 : 2;
+  const decimals = precision ?? ((typeof symbol === 'string' && symbol.includes('=X')) ? 4 : 2);
   return `${sym}${Number(val).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
@@ -199,95 +192,59 @@ export function formatWithState(val, state, options = {}) {
   return `${prefix}${val}${suffix}`;
 }
 
-// Cold-Start Alert Controller
-const coldStartBanner = document.getElementById('cold-start-banner');
-const coldStartMsg = document.getElementById('cold-start-msg');
-
-api.onStatusChange = (status) => {
-  if (!coldStartBanner) return;
-  if (status.isWaking) {
-    coldStartBanner.classList.add('active');
-    if (coldStartMsg) {
-      coldStartMsg.innerHTML = `<span>${status.message}</span> <button id="cold-start-switch-demo-btn" type="button" style="margin-left: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600; background: rgba(52, 211, 153, 0.2); border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; cursor: pointer;">Explore in Demo Mode</button>`;
-      document.getElementById('cold-start-switch-demo-btn')?.addEventListener('click', () => {
-        setDemoMode(true);
-        window.location.reload();
-      });
-    }
-  } else {
-    coldStartBanner.classList.remove('active');
-  }
-};
-
 // Initialize the terminal only after Supabase confirms the account session.
 let appStarted = false;
 async function startApp() {
   if (appStarted) return;
   appStarted = true;
 
-  // Demo mode: show banner, pre-seed localStorage, auto-sign-in as guest
   if (isDemoMode()) {
     document.getElementById('mara-app')?.classList.add('is-demo');
-    const banner = document.getElementById('demo-banner');
-    if (banner) banner.style.display = 'block';
-    const exitDemo = document.getElementById('exit-demo-mode-btn');
-    if (exitDemo) exitDemo.hidden = isShowcaseBuild;
-    exitDemo?.addEventListener('click', () => {
-      setDemoMode(false);
-      window.location.reload();
-    });
   }
 
   alertsManager.activateAccount();
-  const chartContainer = document.getElementById('tv-chart-container');
-  const legendBox = document.getElementById('chart-legend-box');
-
-  if (chartContainer) {
-    chartInstance = new TerminalChart(chartContainer, legendBox, (activeList) => {
-      updateIndicatorsBadge(activeList);
-      if (isIndicatorPickerOpen()) {
-        renderIndicatorList();
-      }
-    });
-    window.apexChartInstance = chartInstance;
-    window.apexPatchLatestBar = (data) => chartInstance?.patchLatestBar(data);
-    window.apexWatchlist = watchlist;
-    window.updateChartTelemetry = updateChartTelemetry;
-    updateIndicatorsBadge(chartInstance.getActiveIndicatorsList());
-  }
+  window.apexWatchlist = watchlist;
+  window.updateChartTelemetry = updateChartTelemetry;
 
   setupEventListeners();
   setupWorkspaceControls();
   setupMaraShellControls();
   setupTradingViewChromeControls();
-  syncChartControlsToPreferences();
   setupIndicatorControls();
   setupWatchlistControls();
+  setupUpdateControls();
 
   // Router Subscription: 6 Institutional Workspaces
   router.subscribe(async (route) => {
+    const run = ++routeRun;
     if (route.type === 'markets' || route.workspace === 'markets') {
       await setWorkspace('markets');
     } else if (route.type === 'discover' || route.workspace === 'discover' || route.type === 'screener') {
       await setWorkspace('discover', route.universe);
     } else if (route.type === 'compare' || route.workspace === 'compare') {
-      if (route.symbol && route.symbol !== currentSymbol) {
-        await loadStock(route.symbol, currentTimeframe);
+      if (route.benchmarkPair) {
+        await setWorkspace('compare', 'benchmarks');
+      } else {
+        const loading = route.symbol && route.symbol !== currentSymbol ? loadStock(route.symbol, currentTimeframe) : null;
+        await setWorkspace('compare');
+        await loading;
       }
-      await setWorkspace('compare');
     } else if (route.type === 'research' || route.workspace === 'research') {
-      if (route.symbol && route.symbol !== currentSymbol) {
-        await loadStock(route.symbol, currentTimeframe);
-      }
-      await setWorkspace('research', route.subTab || 'news');
+      const symbol = route.symbol || currentSymbol || 'TCS.NS';
+      const loading = symbol !== currentSymbol ? loadStock(symbol, currentTimeframe) : null;
+      await setWorkspace('research', route.subTab);
+      await loading;
     } else if (route.type === 'monitor' || route.workspace === 'monitor') {
       await setWorkspace('monitor', route.subTab || 'watchlist');
     } else if (route.type === 'symbol' || route.type === 'analyze' || route.workspace === 'analyze') {
       const targetSym = route.symbol || currentSymbol || 'TCS.NS';
       const targetTab = route.tab || 'chart';
       await setWorkspace('analyze', targetTab);
+      if (run !== routeRun) return;
       if (!currentSymbol || targetSym !== currentSymbol) {
         await loadStock(targetSym, currentTimeframe);
+      } else if (!currentCandles.length && !chartRequest) {
+        await loadStockChart(targetSym, currentLoadToken);
       }
     } else if (route.type === 'markets' || route.type === 'sectors' || route.workspace === 'markets') {
       await setWorkspace('markets');
@@ -301,8 +258,7 @@ async function startApp() {
   // Fetch secondary feeds concurrently in background
   Promise.allSettled([
     loadMarketOverview(),
-    loadScreener('indian_leaders'),
-    refreshWatchlistUI()
+    refreshWatchlistUI(),
   ]);
 
   startQuotePatchWorker();
@@ -369,8 +325,38 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // Primary Workspace Switcher
 export async function setWorkspace(workspaceName, subTab = null) {
+  const run = ++workspaceRun;
+  const startingFocus = document.activeElement;
   const previousWorkspace = currentActiveWorkspace;
   currentActiveWorkspace = workspaceName;
+  if (workspaceName !== 'compare' || subTab !== 'benchmarks') {
+    unmountBenchmarkComparison?.();
+    unmountBenchmarkComparison = undefined;
+  }
+  if (previousWorkspace !== workspaceName) {
+    if (document.getElementById('mara-app')?.classList.contains('context-panel-open')) {
+      document.getElementById('close-context-panel-btn')?.click();
+    }
+    if (document.body.classList.contains('watchlist-drawer-open')) window.apexCloseWatchlistDrawer?.();
+    if (previousWorkspace === 'markets') {
+      marketDirectory?.stop();
+      ++marketStreamRun;
+      marketWS.disconnect();
+      marketWSConnected = false;
+      stopMarketTimelineUpdater();
+    }
+    if (previousWorkspace === 'analyze') {
+      closeChartWorkspace();
+      chartRequest?.abort();
+      chartRequest = undefined;
+      currentCandles = [];
+      window.stopChartWorker?.();
+    }
+    if (previousWorkspace === 'discover') discover?.stop();
+    if (previousWorkspace === 'compare') ++correlationRun;
+    if (previousWorkspace === 'research') cancelBacktest();
+  }
+  syncDemoSchedule();
 
   // 1. Top workspace navigation buttons
   document.querySelectorAll('#top-nav-workspaces .top-ws-btn').forEach((btn) => {
@@ -382,7 +368,7 @@ export async function setWorkspace(workspaceName, subTab = null) {
 
   // 1c. Status Bar workspace label
   const statusWsLabel = document.getElementById('status-active-ws');
-  if (statusWsLabel && workspaceName) statusWsLabel.textContent = workspaceName.toUpperCase();
+  if (statusWsLabel && workspaceName) statusWsLabel.textContent = workspaceName[0].toUpperCase() + workspaceName.slice(1);
 
   // 2. Main layout & body attributes
   const mainLayout = document.getElementById('main-layout');
@@ -404,12 +390,13 @@ export async function setWorkspace(workspaceName, subTab = null) {
     const targetSub = subTab || currentAnalyzeTab || 'chart';
     setAnalyzeSubTab(targetSub);
   } else if (workspaceName === 'research') {
-    const targetSub = subTab || currentResearchTab || 'news';
+    const targetSub = subTab || currentResearchTab;
     setResearchSubTab(targetSub);
   } else if (workspaceName === 'monitor') {
     const targetSub = subTab || currentMonitorTab || 'watchlist';
     setMonitorSubTab(targetSub);
   } else if (workspaceName === 'markets') {
+    void marketDirectory?.load();
     // Use traditional markets view to properly utilize redesign.css with Signal Sigma design
     // Render skeleton immediately for benchmark table while data loads
     const tableBody = document.getElementById('markets-indices-table-body');
@@ -418,55 +405,41 @@ export async function setWorkspace(workspaceName, subTab = null) {
     }
     // Await data loading so the feed shows immediately when user opens Markets
     await loadMarketOverview(true); // force refresh on workspace switch
+    if (run !== workspaceRun) return;
     await loadAndRenderSectorsAndMarketMap(false); // use cached data from loadMarketOverview
+    if (run !== workspaceRun) return;
 
     // Initialize WebSocket for live market updates
     initMarketWebSocket();
 
     // Start market hours timeline updater
     startMarketTimelineUpdater();
-  } else if (previousWorkspace === 'markets' && workspaceName !== 'markets') {
-    // Cleanup WebSocket when leaving markets workspace
-    marketWS.disconnect();
-    marketWSConnected = false;
-
-    // Stop market hours timeline updater
-    stopMarketTimelineUpdater();
   } else if (workspaceName === 'discover') {
-    if (subTab) {
-      const tabBtn = document.querySelector(`.screener-tab-btn[data-universe="${subTab}"]`);
-      if (tabBtn) {
-        document.querySelectorAll('.screener-tab-btn').forEach((t) => t.classList.remove('active'));
-        tabBtn.classList.add('active');
-      }
-      loadScreener(subTab);
-    } else if (!currentScreenerAssets || currentScreenerAssets.length === 0) {
-      loadScreener('indian_leaders');
-    }
+    discover?.load(subTab);
   } else if (workspaceName === 'compare') {
-    if (currentSymbol) {
-      loadStockResearch(currentSymbol, currentLoadToken);
-      loadAndRenderMacroExplorer(currentSymbol);
-    }
-    loadAndRenderCorrelation(activeCorrelationPeriod);
-  }
-
-  // PHASE 1: Auto-collapse drawers on tab navigation
-  // Close side drawers when switching to a different workspace
-  if (previousWorkspace && previousWorkspace !== workspaceName) {
-    DrawerContext.closeActive();
-    // Also close any open context panel
-    const contextPanel = document.getElementById('mara-context-panel');
-    if (contextPanel && contextPanel.classList.contains('open')) {
-      contextPanel.classList.remove('open');
-      document.getElementById('mara-context-toggle')?.classList.remove('active');
+    const benchmarkPair = document.getElementById('compare-benchmark-pair');
+    benchmarkPair.hidden = subTab !== 'benchmarks';
+    document.getElementById('compare-asset-workspace').hidden = !benchmarkPair.hidden;
+    if (!benchmarkPair.hidden) {
+      unmountBenchmarkComparison ??= mountBenchmarkComparison(benchmarkPair);
+      renderBenchmarkPair();
+    } else {
+      if (currentSymbol) {
+        loadStockResearch(currentSymbol, currentLoadToken);
+        loadAndRenderMacroExplorer(currentSymbol);
+      }
+      loadAndRenderCorrelation(activeCorrelationPeriod);
     }
   }
 
   // 5. Focus management - move focus to first interactive element in new workspace
   // Defer to next tick to ensure DOM is updated
   requestAnimationFrame(() => {
-    focusFirstInteractiveInWorkspace(workspaceName);
+    if (run !== workspaceRun) return;
+    const focused = document.activeElement;
+    if (focused === startingFocus || focused === document.body) {
+      focusFirstInteractiveInWorkspace(workspaceName);
+    }
   });
 }
 
@@ -480,9 +453,9 @@ function focusFirstInteractiveInWorkspace(workspaceName) {
   // Define focusable selectors per workspace
   const focusSelectors = {
     markets: '.benchmark-filter-btn.active, .benchmark-row[data-sym], .sector-tile, .macro-asset-row',
-    discover: '.screener-tab-btn.active, .screener-table tbody tr[tabindex="0"], #toggle-screener-builder-btn',
+    discover: '.screener-tab-btn.active',
     analyze: '.interval-btn.active, .range-btn.active, #tv-rail-crosshair, #tv-tb-symbol-btn',
-    compare: '.corr-tf-btn.active, .peer-table-wrapper [tabindex="0"]',
+    compare: '#compare-benchmark-pair:not([hidden]) h1, #compare-asset-workspace:not([hidden]) .corr-tf-btn.active',
     research: '.ws-sub-btn.active, .news-grid [tabindex="0"], #scenario-rev-slider',
     monitor: '.ws-sub-btn.active, .watchlist-items-list [tabindex="0"], #ws-alert-sym-input'
   };
@@ -498,6 +471,7 @@ function focusFirstInteractiveInWorkspace(workspaceName) {
 window.setWorkspace = setWorkspace;
 
 export function setAnalyzeSubTab(subTab) {
+  if (subTab !== 'chart') closeChartWorkspace();
   currentAnalyzeTab = subTab;
   currentActiveTab = subTab;
 
@@ -520,17 +494,37 @@ export function setAnalyzeSubTab(subTab) {
   }
 }
 
+function closeChartWorkspace() {
+  const panel = document.getElementById('panel-chart');
+  chartInstance?.tools.close(false);
+  if (panel?.classList.contains('chart-fullscreen-mode')) document.getElementById('tv-fullscreen-btn')?.click();
+}
+
 export function setResearchSubTab(subTab) {
+  const tabs = [...document.querySelectorAll('#research-subnav [data-research-tab]')];
+  if (!tabs.some(tab => tab.dataset.researchTab === subTab)) subTab = 'overview';
+  if (subTab !== 'lab') cancelBacktest();
   currentResearchTab = subTab;
-  document.querySelectorAll('#research-subnav .ws-sub-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-research-tab') === subTab);
-  });
+  for (const tab of tabs) {
+    const selected = tab.dataset.researchTab === subTab;
+    tab.classList.toggle('active', selected);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
 
   document.querySelectorAll('#workspace-research .research-panel').forEach((panel) => {
-    panel.classList.toggle('active', panel.id === `panel-${subTab}`);
+    const selected = panel.id === (subTab === 'overview' ? 'research-panel-overview' : `panel-${subTab}`);
+    panel.classList.toggle('active', selected);
+    panel.hidden = !selected;
+    panel.tabIndex = selected ? 0 : -1;
   });
 
-  if (subTab === 'report') {
+  if (subTab === 'news') {
+    renderNewsEvents(currentResearchData || {});
+    loadAttributedNews();
+  } else if (subTab === 'overview') {
+    renderResearchOverview();
+  } else if (subTab === 'report') {
     renderOneClickReport(currentOverviewData, currentResearchData, currentDeepResearchData, currentV4Data);
   } else if (subTab === 'whatchanged' && currentV4Data) {
     renderWhatChanged(currentV4Data.what_changed_30d);
@@ -546,7 +540,9 @@ export function setResearchSubTab(subTab) {
 export function setMonitorSubTab(subTab) {
   currentMonitorTab = subTab;
   document.querySelectorAll('#monitor-subnav .ws-sub-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-monitor-tab') === subTab);
+    const selected = btn.dataset.monitorTab === subTab;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-pressed', String(selected));
   });
 
   document.querySelectorAll('#workspace-monitor .monitor-panel').forEach((panel) => {
@@ -576,7 +572,7 @@ function setupWorkspaceControls() {
       } else if (ws === 'compare') {
         router.navigate(router.formatWorkspaceRoute('compare', currentSymbol || 'TCS.NS'));
       } else if (ws === 'research') {
-        router.navigate(router.formatWorkspaceRoute('research', currentSymbol || 'TCS.NS', currentResearchTab || 'news'));
+        router.navigate(router.formatWorkspaceRoute('research', currentSymbol || 'TCS.NS', currentResearchTab));
       } else if (ws === 'monitor') {
         router.navigate(router.formatWorkspaceRoute('monitor', null, currentMonitorTab || 'watchlist'));
       }
@@ -606,12 +602,21 @@ function setupWorkspaceControls() {
   });
 
   // Research Subnav
-  document.querySelectorAll('#research-subnav .ws-sub-btn[data-research-tab]').forEach((btn) => {
+  const researchTabs = [...document.querySelectorAll('#research-subnav [data-research-tab]')];
+  researchTabs.forEach((btn, index) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-research-tab');
       router.navigate(router.formatWorkspaceRoute('research', currentSymbol || 'TCS.NS', tab));
     });
+    btn.addEventListener('keydown', event => {
+      const last = researchTabs.length - 1;
+      const next = { ArrowLeft: index === 0 ? last : index - 1, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      researchTabs[next].focus();
+    });
   });
+  document.getElementById('research-retry')?.addEventListener('click', () => loadStock(currentSymbol || 'TCS.NS', currentTimeframe));
 
   // Monitor Subnav
   document.querySelectorAll('#monitor-subnav .ws-sub-btn[data-monitor-tab]').forEach((btn) => {
@@ -659,6 +664,7 @@ function setupWorkspaceControls() {
   }
   const wsImportInput = document.getElementById('ws-import-watchlist-input');
   if (wsImportInput) {
+    document.getElementById('ws-import-watchlist-btn')?.addEventListener('click', () => wsImportInput.click());
     wsImportInput.addEventListener('change', (e) => {
       const mainInput = document.getElementById('import-watchlist-input');
       if (mainInput && e.target.files?.length) {
@@ -786,6 +792,14 @@ export async function activateWorkspaceTab(targetTab) {
   }
 }
 
+const chartTypeLabels = {
+  candles: ['Candles', 'C'],
+  heikin_ashi: ['Heikin Ashi', 'HA'],
+  hollow_candles: ['Hollow candles', 'HC'],
+  area: ['Area', 'A'],
+  line: ['Line', 'L'],
+};
+
 export function syncChartControlsToPreferences() {
   if (!chartInstance) return;
 
@@ -806,33 +820,24 @@ export function syncChartControlsToPreferences() {
     btn.classList.toggle('active', btn.getAttribute('data-range') === range);
   });
 
-  // 3. Sync Chart Type Rail Button
-  const chartType = chartInstance.chartType || 'candles';
-  const railChartType = document.getElementById('tv-rail-chart-type');
-  if (railChartType) {
-    railChartType.setAttribute('data-type', chartType);
-    // Format chart type for display (replace underscores with spaces and capitalize words)
-    const formattedType = chartType
-      .split('_')
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ');
-    railChartType.title = `Chart Type: ${formattedType}`;
-    // Update button content to show first letter of chart type
-    const buttonContent = chartType
-      .split('_')
-      .map(part => part.charAt(0))
-      .join('')
-      .toUpperCase();
-    const railChartTypeSymbol = railChartType.querySelector('.tv-tb-symbol');
-    if (railChartTypeSymbol) railChartTypeSymbol.textContent = buttonContent;
+  const type = chartInstance.chartType;
+  const [name, abbreviation] = chartTypeLabels[type] || chartTypeLabels.candles;
+  for (const button of document.querySelectorAll('#tv-rail-chart-type, #tv-tb-chart-type')) {
+    button.dataset.type = type;
+    button.title = `Chart type: ${name}`;
+    button.setAttribute('aria-label', button.title);
+    const label = button.querySelector('.tv-tb-symbol');
+    if (label) label.textContent = button.id === 'tv-tb-chart-type' ? name : abbreviation;
   }
 
   // 4. Sync Scale buttons (log / pct)
   const scale = chartInstance.scaleMode || 'normal';
   const logBtn = document.getElementById('tv-scale-log-btn');
   const pctBtn = document.getElementById('tv-scale-pct-btn');
-  if (logBtn) logBtn.classList.toggle('active', scale === 'log');
-  if (pctBtn) pctBtn.classList.toggle('active', scale === 'pct');
+  for (const [button, mode] of [[logBtn, 'log'], [pctBtn, 'pct']]) {
+    button?.classList.toggle('active', scale === mode);
+    button?.setAttribute('aria-pressed', String(scale === mode));
+  }
 }
 
 export async function switchChartInterval(interval) {
@@ -861,7 +866,260 @@ export async function switchChartRange(range) {
 }
 
 // Setup DOM Event Listeners
+const benchmarkMeta = [
+  { name: 'NIFTY 50', symbol: '^NSEI', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
+  { name: 'SENSEX', symbol: '^BSESN', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
+  { name: 'BANK NIFTY', symbol: '^NSEBANK', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
+  { name: 'S&P 500', symbol: '^GSPC', region: 'Americas', regionCode: 'americas', tag: 'US', tagClass: 'tag-us', curr: '$' },
+  { name: 'NASDAQ Composite', symbol: '^IXIC', region: 'Americas', regionCode: 'americas', tag: 'US', tagClass: 'tag-us', curr: '$' },
+  { name: 'FTSE 100', symbol: '^FTSE', region: 'Europe', regionCode: 'europe', tag: 'UK', tagClass: 'tag-eu', curr: '£' },
+  { name: 'NIKKEI 225', symbol: '^N225', region: 'Asia-Pacific', regionCode: 'asia', tag: 'JP', tagClass: 'tag-ap', curr: '¥' },
+  { name: 'HANG SENG', symbol: '^HSI', region: 'Asia-Pacific', regionCode: 'asia', tag: 'HK', tagClass: 'tag-ap', curr: 'HK$' },
+  { name: 'SHANGHAI COMP', symbol: '^SSEC', region: 'Asia-Pacific', regionCode: 'asia', tag: 'CN', tagClass: 'tag-ap', curr: '¥' },
+  { name: 'DAX', symbol: '^GDAXI', region: 'Europe', regionCode: 'europe', tag: 'DE', tagClass: 'tag-eu', curr: '€' },
+  { name: 'CAC 40', symbol: '^FCHI', region: 'Europe', regionCode: 'europe', tag: 'FR', tagClass: 'tag-eu', curr: '€' },
+  { name: 'TSX COMPOSITE', symbol: '^GSPTSE', region: 'Americas', regionCode: 'americas', tag: 'CA', tagClass: 'tag-us', curr: 'C$' },
+  { name: 'ASX 200', symbol: '^AXJO', region: 'Asia-Pacific', regionCode: 'asia', tag: 'AU', tagClass: 'tag-ap', curr: 'A$' },
+];
+
+const benchmarkCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const benchmarkTime = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata',
+});
+const quoteTimestamp = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  timeZone: 'Asia/Kolkata', hour12: false,
+});
+
+function setupUpdateControls() {
+  const button = document.getElementById('pause-demo-updates');
+  if (!button) return;
+  const random = seededRandom('MARA demo ticks');
+  const frozen = new URLSearchParams(location.search).get('freeze') === '1';
+  let timer;
+  button.hidden = isDemoMode() && frozen;
+  button.className = 'mara-header-btn market-update-control';
+
+  const schedule = () => {
+    timer = setTimeout(() => {
+      updatePrices();
+      syncDemoSchedule();
+    }, 1000 + random() * 1000);
+  };
+  const updatePrices = () => {
+    const rows = [...document.querySelectorAll('#markets-indices-table-body .benchmark-row')]
+      .filter((row) => row.getClientRects().length && Number(row.querySelector('.col-price')?.dataset.sortValue) > 0);
+    const quotes = marketQuotes(marketDataCache);
+    for (let count = 0; count < 2 && rows.length; count++) {
+      const [row] = rows.splice(Math.floor(random() * rows.length), 1);
+      const quote = quotes.get(row.dataset.sym);
+      if (!quote?.prev_close) continue;
+      const cell = row.querySelector('.col-price');
+      const price = quote.price;
+      // Keep the simulation close to the fixture's close over long sessions.
+      const reference = quote.fixturePrice ?? price;
+      const nextPrice = roundPrice(walkStep(price, .00055, random, Math.log(reference / price) * .08));
+      if (nextPrice === price) continue;
+      const change = roundPrice(nextPrice - quote.prev_close);
+      const percentage = roundPrice(100 * change / quote.prev_close);
+      const next = {
+        ...quote, fixturePrice: reference, price: nextPrice, change, change_pct: percentage,
+        high: Math.max(quote.high ?? nextPrice, nextPrice),
+        low: Math.min(quote.low ?? nextPrice, nextPrice),
+      };
+      quotes.set(row.dataset.sym, next);
+      for (const [column, value, suffix] of [
+        ['price', next.price], ['high', next.high], ['low', next.low],
+        ['change', next.change, ''], ['pct', next.change_pct, '%'],
+      ]) {
+        const target = row.querySelector(`.col-${column}`);
+        target.dataset.sortValue = String(value);
+        const label = target.querySelector('.provenance-value') || target;
+        if (suffix !== undefined) {
+          target.classList.toggle('gain', value > 0);
+          target.classList.toggle('loss', value < 0);
+          label.textContent = quoteMovement(value, suffix);
+        } else {
+          label.textContent = quotePrice(value, row.dataset.currency);
+        }
+      }
+      const ticker = document.querySelector(`.market-ticker-item[data-symbol="${CSS.escape(row.dataset.sym)}"]`);
+      row.querySelector('.col-range').innerHTML = benchmarkDayRange(next.price, next.low, next.high, row.dataset.currency);
+      if (ticker) updateTickerQuote(ticker, next, row.dataset.currency);
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const flash = nextPrice > price ? '--gain-bg' : '--loss-bg';
+        cell.animate([{ backgroundColor: `var(${flash})` }, { backgroundColor: 'transparent' }], 180);
+      }
+    }
+  };
+
+  syncDemoSchedule = () => {
+    clearTimeout(timer);
+    if (isDemoMode() && !frozen && !updatesPaused && !document.hidden && currentActiveWorkspace === 'markets') schedule();
+  };
+  document.addEventListener('visibilitychange', syncDemoSchedule);
+  button.addEventListener('click', () => {
+    updatesPaused = !updatesPaused;
+    button.setAttribute('aria-pressed', String(updatesPaused));
+    syncDemoSchedule();
+    if (isDemoMode()) return;
+    if (updatesPaused) {
+      ++marketStreamRun;
+      window.stopChartWorker?.();
+      if (currentActiveWorkspace === 'markets') marketWS.disconnect();
+      marketWSConnected = false;
+    } else if (currentActiveWorkspace === 'markets') {
+      initMarketWebSocket();
+    } else if (currentActiveWorkspace === 'analyze' && currentSymbol) {
+      startIntradayChartWorker(currentSymbol, currentChartInterval);
+    }
+  });
+  syncDemoSchedule();
+}
+
+function sortBenchmarkRows(table) {
+  const header = table.querySelector('th[aria-sort]');
+  if (!header || !table.tBodies[0]) return;
+  const index = header.cellIndex;
+  const sign = header.getAttribute('aria-sort') === 'ascending' ? 1 : -1;
+  const number = header.dataset.sort === 'number';
+  const rows = Array.from(table.tBodies[0].rows).filter((row) => !row.classList.contains('skeleton-row'));
+  const value = (row) => {
+    const cell = row.cells[index];
+    return number ? cell?.dataset.sortValue : cell?.dataset.sortValue ?? cell?.textContent.trim();
+  };
+  rows.sort((left, right) => {
+    const a = value(left);
+    const b = value(right);
+    if (!a || !b) return Number(!a) - Number(!b);
+    return sign * (number ? Number(a) - Number(b) : benchmarkCollator.compare(a, b));
+  });
+  const body = table.tBodies[0];
+  for (const row of rows) {
+    if (body.moveBefore) body.moveBefore(row, null);
+    else body.append(row);
+  }
+}
+
+const benchmarkColumns = {
+  region: 'Region', name: 'Index', symbol: 'Symbol', price: 'Last price',
+  change: 'Change', pct: 'Change %', high: 'High', low: 'Low',
+  range: 'Day range', sparkline: 'Intraday', updated: 'As of',
+};
+
+function applyBenchmarkPreferences() {
+  const table = document.getElementById('markets-indices-table');
+  if (!table) return;
+  const region = document.querySelector('#markets-indices-filter [aria-pressed="true"]')?.dataset.region || 'all';
+  for (const row of table.querySelectorAll('.benchmark-row')) {
+    row.hidden = region !== 'all' && row.dataset.region !== region;
+  }
+  for (const input of document.querySelectorAll('.benchmark-columns input')) {
+    for (const cell of table.querySelectorAll(`.col-${input.value}`)) cell.hidden = !input.checked;
+    if (!input.checked && table.querySelector(`th.col-${input.value}[aria-sort]`)) {
+      table.querySelector('th[aria-sort]').removeAttribute('aria-sort');
+    }
+  }
+  for (const [column, label] of Object.entries(benchmarkColumns)) {
+    for (const cell of table.querySelectorAll(`tbody .col-${column}`)) cell.dataset.label = label;
+  }
+}
+
+const compactIndian = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 2 });
+const compactInternational = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
+let useInternationalUnits = false;
+
+function formattedUnits(raw, currency = '') {
+  const format = currency === '₹' && !useInternationalUnits ? compactIndian : compactInternational;
+  return currency + format.format(raw);
+}
+
+function setupDisplayUnits() {
+  const button = document.getElementById('display-units');
+  try { useInternationalUnits = localStorage.getItem('mara-international-units') === 'true'; } catch {}
+  button.setAttribute('aria-pressed', String(useInternationalUnits));
+  button.addEventListener('click', () => {
+    useInternationalUnits = !useInternationalUnits;
+    button.setAttribute('aria-pressed', String(useInternationalUnits));
+    try { localStorage.setItem('mara-international-units', String(useInternationalUnits)); } catch {}
+    for (const node of document.querySelectorAll('[data-units-value]')) {
+      node.textContent = formattedUnits(Number(node.dataset.unitsValue), node.dataset.unitsCurrency);
+    }
+  });
+}
+
+function setupBenchmarkPreferences() {
+  const panel = document.querySelector('.benchmark-panel');
+  if (!panel) return;
+  const density = panel.querySelector('#benchmark-density');
+  const columns = panel.querySelector('.benchmark-columns');
+  const fieldset = columns.querySelector('fieldset');
+  const filters = panel.querySelector('#markets-indices-filter');
+  let preferences = {};
+  try { preferences = JSON.parse(localStorage.getItem('mara-benchmark-view')) || {}; } catch {}
+  const save = () => {
+    try { localStorage.setItem('mara-benchmark-view', JSON.stringify(preferences)); } catch {}
+  };
+  const setDensity = comfortable => {
+    panel.classList.toggle('is-comfortable', comfortable);
+    density.setAttribute('aria-pressed', String(comfortable));
+  };
+  setDensity(preferences.comfortable === true);
+  density.addEventListener('click', () => {
+    preferences.comfortable = density.getAttribute('aria-pressed') !== 'true';
+    setDensity(preferences.comfortable);
+    save();
+  });
+  for (const [column, label] of Object.entries(benchmarkColumns)) {
+    if (column === 'name' || column === 'price') continue;
+    const option = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = column;
+    input.checked = Array.isArray(preferences.columns)
+      ? preferences.columns.includes(column)
+      : ['change', 'pct', 'range', 'sparkline'].includes(column);
+    option.append(input, label);
+    fieldset.append(option);
+  }
+  fieldset.addEventListener('change', () => {
+    preferences.columns = [...fieldset.querySelectorAll('input:checked')].map(input => input.value);
+    applyBenchmarkPreferences();
+    save();
+  });
+  columns.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !columns.open) return;
+    columns.open = false;
+    columns.querySelector('summary').focus();
+  });
+  filters.addEventListener('click', event => {
+    const active = event.target.closest('button[data-region]');
+    if (!active) return;
+    for (const button of filters.querySelectorAll('button')) {
+      button.classList.toggle('active', button === active);
+      button.setAttribute('aria-pressed', String(button === active));
+    }
+    applyBenchmarkPreferences();
+    refreshWSSubscriptions();
+  });
+  applyBenchmarkPreferences();
+}
+
 function setupEventListeners() {
+  setupProvenance();
+  setupBenchmarkPreferences();
+  setupDisplayUnits();
+  wireBenchmarkToolbar();
+  document.getElementById('markets-indices-table')?.addEventListener('click', (event) => {
+    const button = event.target.closest('.benchmark-sort');
+    if (!button) return;
+    const table = event.currentTarget;
+    const header = button.closest('th');
+    const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+    table.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
+    header.setAttribute('aria-sort', direction);
+    sortBenchmarkRows(table);
+  });
   document.querySelector('.skip-to-content-link')?.addEventListener('click', (event) => {
     event.preventDefault();
     document.getElementById('mara-main-canvas')?.focus();
@@ -875,18 +1133,6 @@ function setupEventListeners() {
       const targetTab = targetBtn.getAttribute('data-tab');
       if (!targetTab) return;
       router.navigate(router.formatSymbolRoute(currentSymbol || 'TCS.NS', targetTab));
-    });
-  });
-
-  // Screener Universe Tabs
-  const screenerTabs = document.querySelectorAll('.screener-tab-btn');
-  screenerTabs.forEach((tab) => {
-    tab.addEventListener('click', (e) => {
-      screenerTabs.forEach((t) => t.classList.remove('active'));
-      (e.target.closest('.macro-tab-btn') || e.target).classList.add('active');
-      const universe = e.target.getAttribute('data-universe');
-      router.navigate(router.formatScreenerRoute(universe));
-      loadScreener(universe);
     });
   });
 
@@ -936,54 +1182,85 @@ function setupEventListeners() {
   const searchInput = document.getElementById('global-search-input');
   const searchDropdown = document.getElementById('search-dropdown');
   let searchDebounceTimer = null;
+  let searchRequest;
   let searchKeyHandler = null;
 
-  function openSearchResult(symbol) {
+  const researchCommands = { delta: 'whatchanged', anomalies: 'anomalies', scenarios: 'lab' };
+  const searchCommands = [
+    { name: 'Toggle theme', action: () => document.getElementById('theme-toggle-btn').click() },
+    { name: 'Create alert', action: () => router.navigate('/monitor/alerts') },
+    { name: 'Open Compare', action: () => router.navigate(router.formatWorkspaceRoute('compare', currentSymbol)) },
+    { name: 'Open Compare with NIFTY and SENSEX', action: () => router.navigate('/compare/benchmarks/nifty-sensex') },
+    { name: 'Watchlist', action: () => router.navigate('/monitor/watchlist') },
+    ...Object.entries(researchCommands).map(([name, tab]) => ({
+      name: name[0].toUpperCase() + name.slice(1),
+      action: () => router.navigate(router.formatWorkspaceRoute('research', currentSymbol || 'TCS.NS', tab)),
+    })),
+  ];
+
+  function openSearchResult(result) {
+    searchRequest?.abort();
     searchRequestSeq += 1;
     searchDropdown.classList.remove('open');
     searchDropdown.setAttribute('aria-busy', 'false');
     searchInput.setAttribute('aria-expanded', 'false');
     searchInput.value = '';
-    router.navigate(router.formatSymbolRoute(symbol, 'chart'));
+    searchInput.removeAttribute('aria-activedescendant');
+    if (result.action) result.action();
+    else router.navigate(router.formatSymbolRoute(result.symbol, 'chart'));
   }
 
   // Function to render search results in the dropdown
-  function renderSearchDropdown(results) {
+  function renderSearchDropdown(results, emptyMessage = 'No matches. Try a company name or exchange ticker.') {
     searchDropdown.setAttribute('aria-busy', 'false');
+    if (searchKeyHandler) searchInput.removeEventListener('keydown', searchKeyHandler);
     if (!results || results.length === 0) {
-      searchDropdown.innerHTML = '<div class="search-empty-state" role="option" aria-disabled="true">No matching symbols. Try a company name or ticker.</div>';
+      const empty = document.createElement('div');
+      empty.className = 'search-empty-state';
+      empty.setAttribute('role', 'option');
+      empty.setAttribute('aria-disabled', 'true');
+      empty.textContent = emptyMessage;
+      searchDropdown.replaceChildren(empty);
       return;
     }
 
-    searchDropdown.innerHTML = results
-      .map(
-        (item, index) => `
-          <button type="button" class="search-item" data-index="${index}" role="option" aria-selected="false">
-            <div class="search-item-info">
-              <div class="search-item-symbol">${item.symbol}</div>
-              <div class="search-item-name">${item.name}</div>
-              ${item.exchange ? `<div class="search-item-exchange">${item.exchange}</div>` : ''}
-              ${item.type ? `<div class="search-item-type">${item.type}</div>` : ''}
-            </div>
-          </button>
-        `
-      )
-      .join('');
-
-    // Remove any previously attached keydown handler to avoid duplicates
-    if (searchKeyHandler) {
-      searchInput.removeEventListener('keydown', searchKeyHandler);
-    }
+    searchDropdown.replaceChildren(...results.map(item => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'search-item';
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', 'false');
+      const info = document.createElement('div');
+      info.className = 'search-item-info';
+      const fields = [
+        ['symbol', item.action ? item.name : item.symbol],
+        ['name', item.action ? 'Workspace action' : item.name],
+        ['exchange', [item.exchange, item.country, item.currency].filter(Boolean).join(' · ')],
+      ];
+      for (const [role, value] of fields) {
+        if (!value) continue;
+        const text = document.createElement('div');
+        text.className = 'search-item-' + role;
+        text.textContent = value;
+        info.append(text);
+      }
+      button.append(info);
+      return button;
+    }));
 
     // Handle keyboard navigation
     let activeIndex = 0;
     const items = searchDropdown.querySelectorAll('.search-item');
-    items.forEach((item, index) => item.addEventListener('click', () => openSearchResult(results[index].symbol)));
+    items.forEach((item, index) => {
+      item.id = `global-search-option-${index}`;
+      item.addEventListener('click', () => openSearchResult(results[index]));
+    });
 
     // Set first item as active by default
     if (items.length > 0) {
       items[0].classList.add('active-search-item');
       items[0].setAttribute('aria-selected', 'true');
+      searchInput.setAttribute('aria-activedescendant', items[0].id);
       activeIndex = 0;
     }
 
@@ -992,8 +1269,12 @@ function setupEventListeners() {
 
       if (e.key === 'Escape') {
         e.preventDefault();
+        clearTimeout(searchDebounceTimer);
+        searchRequest?.abort();
+        searchRequestSeq += 1;
         searchDropdown.classList.remove('open');
         searchInput.setAttribute('aria-expanded', 'false');
+        searchInput.removeAttribute('aria-activedescendant');
         searchInput.blur();
         return;
       }
@@ -1006,6 +1287,7 @@ function setupEventListeners() {
           activeIndex++;
           items[activeIndex].classList.add('active-search-item');
           items[activeIndex].setAttribute('aria-selected', 'true');
+          searchInput.setAttribute('aria-activedescendant', items[activeIndex].id);
           items[activeIndex].scrollIntoView({ block: 'nearest' });
         }
         return;
@@ -1019,16 +1301,18 @@ function setupEventListeners() {
           activeIndex--;
           items[activeIndex].classList.add('active-search-item');
           items[activeIndex].setAttribute('aria-selected', 'true');
+          searchInput.setAttribute('aria-activedescendant', items[activeIndex].id);
           items[activeIndex].scrollIntoView({ block: 'nearest' });
         }
         return;
       }
 
       if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         if (items.length > 0 && activeIndex >= 0 && activeIndex < items.length) {
           const result = results[activeIndex];
-          if (result) openSearchResult(result.symbol);
+          if (result) openSearchResult(result);
         }
         return;
       }
@@ -1040,8 +1324,27 @@ function setupEventListeners() {
   if (searchInput && searchDropdown) {
     searchInput.addEventListener('input', (e) => {
       clearTimeout(searchDebounceTimer);
+      searchRequest?.abort();
       const requestSeq = ++searchRequestSeq;
       const query = e.target.value.trim();
+      searchInput.removeAttribute('aria-activedescendant');
+      if (query.startsWith('>')) {
+        const command = query.slice(1).trim().toLowerCase();
+        const symbolCommand = command.match(/^([a-z0-9^][a-z0-9.^=_&-]{0,29})\s+(delta|anomalies|scenarios)$/);
+        searchDropdown.classList.add('open');
+        searchInput.setAttribute('aria-expanded', 'true');
+        if (symbolCommand) {
+          const [, rawSymbol, view] = symbolCommand;
+          const symbol = rawSymbol.toUpperCase();
+          renderSearchDropdown([{
+            name: `${symbol} · ${view}`,
+            action: () => router.navigate(router.formatWorkspaceRoute('research', symbol, researchCommands[view])),
+          }]);
+        } else {
+          renderSearchDropdown(searchCommands.filter(item => item.name.toLowerCase().includes(command)));
+        }
+        return;
+      }
 
       if (query.length === 0) {
         searchDropdown.classList.remove('open');
@@ -1055,17 +1358,33 @@ function setupEventListeners() {
       searchDropdown.setAttribute('aria-busy', 'true');
       searchInput.setAttribute('aria-expanded', 'true');
       searchDebounceTimer = setTimeout(async () => {
+        const controller = new AbortController();
+        searchRequest = controller;
         try {
-          const res = await api.searchAssets(query);
+          const [remote, local] = await Promise.allSettled([
+            api.searchAssets(query, controller.signal),
+            searchListedEquities(query),
+          ]);
           if (requestSeq !== searchRequestSeq) return;
-          renderSearchDropdown(Array.isArray(res) ? res : res.results || []);
-        } catch (err) {
-          if (requestSeq !== searchRequestSeq) return;
-          console.error('Search query failed:', err);
-          searchDropdown.innerHTML = `<div class="search-error-state" role="option" aria-selected="false" aria-disabled="true" style="padding: 12px; text-align: center;"><div style="font-weight: 500; color: var(--loss); margin-bottom: 4px;">Search temporarily unavailable</div><div style="font-size: 11px; color: var(--text-muted);">The search service is not responding. Please try again shortly.</div><div style="font-size: 10px; margin-top: 6px; color: var(--text-muted);">Error: ${err.message || 'Unknown error'}</div></div>`;
-          searchDropdown.setAttribute('aria-busy', 'false');
+          if (remote.status === 'rejected' && local.status === 'rejected') throw remote.reason;
+          const res = remote.status === 'fulfilled' ? remote.value : null;
+          const provider = Array.isArray(res) ? res : res?.results || [];
+          const results = provider.slice();
+          if (local.status === 'fulfilled') {
+            const seen = new Set(provider.map(asset => asset.symbol));
+            results.push(...local.value.filter(asset => !seen.has(asset.symbol)));
+          }
+          const ticker = query.toUpperCase();
+          if (!results.length && !isDemoMode() && /^[A-Z0-9][A-Z0-9&-]{0,19}\.[A-Z]{1,3}$/.test(ticker)) {
+            results.push({ symbol: ticker, name: 'Open ticker directly', exchange: internationalMarket(ticker)?.[0] });
+          }
+          renderSearchDropdown(results.slice(0, 20));
+        } catch (error) {
+          if (controller.signal.aborted || requestSeq !== searchRequestSeq) return;
+          console.error('Search query failed:', error);
+          renderSearchDropdown([], 'Search unavailable. Try again in a moment.');
         }
-      }, 200);
+      }, 325);
     });
 
     // Click on kbd shortcut hint also focuses search
@@ -1086,6 +1405,7 @@ function setupEventListeners() {
     document.addEventListener('click', (e) => {
       if (!searchInput.contains(e.target) && !searchDropdown.contains(e.target)) {
         clearTimeout(searchDebounceTimer);
+        searchRequest?.abort();
         searchRequestSeq += 1;
         searchDropdown.classList.remove('open');
         searchDropdown.setAttribute('aria-busy', 'false');
@@ -1107,17 +1427,49 @@ function setupEventListeners() {
 
   // Setup Specialized Subsystem Handlers
   setupAlertsControls();
-  setupScreenerBuilderControls();
+  const directoryOptions = {
+    isDemoMode,
+    hasDemoHistory: hasDemoEquityHistory,
+    batchQuotes: (symbols, signal) => api.getBatchStockOverview(symbols, signal),
+    formatPrice: formatCurrencyValue,
+    quoteDetails: overviewQuoteDetails,
+    chartHref: symbol => `#${router.formatSymbolRoute(symbol, 'chart')}`,
+  };
+  marketDirectory = mountStockDirectory(document.getElementById('market-stock-directory'), directoryOptions);
+  document.getElementById('market-stocks-jump').addEventListener('click', () => marketDirectory.focus());
+  discover = mountDiscover({
+    fetchSnapshot: (universe, signal) => api.getScreener(universe, signal),
+    isDemoMode,
+    currencyFor: getCurrencySymbol,
+    formatUnits: formattedUnits,
+    quoteDetails: overviewQuoteDetails,
+    chartHref: symbol => `#${router.formatSymbolRoute(symbol, 'chart')}`,
+    directory: mountStockDirectory(document.getElementById('discover-stock-directory'), directoryOptions),
+    openAlert: symbol => {
+      document.getElementById('ws-alert-sym-input').value = symbol;
+      router.navigate(router.formatWorkspaceRoute('monitor', null, 'alerts'));
+    },
+  });
   setupNotebookControls();
   setupScenarioControls();
   setupBacktesterControls();
   setupReportControls();
 
-  // Global Keyboard Shortcuts (⌘K, /, Escape, Number keys)
+  const shortcuts = document.getElementById('keyboard-shortcuts');
+  document.getElementById('keyboard-shortcuts-button')?.addEventListener('click', () => shortcuts?.showModal());
+
+  // Global keyboard shortcuts
   window.addEventListener('keydown', (e) => {
+    if (shortcuts?.open) return;
     const isEditingText =
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) ||
       Boolean(document.activeElement?.isContentEditable);
+
+    if (e.key === '?' && !isEditingText && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      shortcuts?.showModal();
+      return;
+    }
 
     // 1. ⌘K / Ctrl+K: Global search focus
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -1184,6 +1536,7 @@ function setupEventListeners() {
 
       // 3e. Fullscreen mode
       const chartPanel = document.getElementById('panel-chart');
+      if (chartPanel?.classList.contains('active') && currentActiveWorkspace === 'analyze' && chartInstance?.tools.close()) return;
       if (chartPanel?.classList.contains('chart-fullscreen-mode')) {
         const fsBtn = document.getElementById('tv-fullscreen-btn');
         fsBtn?.click();
@@ -1255,9 +1608,10 @@ function setupEventListeners() {
     const isDemo = isDemoMode();
     if (isDemo) {
       demoToggleBtn.classList.add('active');
-      demoToggleBtn.title = 'Demo Mode is Active — click to return to Live Mode';
+      demoToggleBtn.title = 'Synthetic data · switch to live mode';
     } else {
-      demoToggleBtn.title = 'Click to switch to Synthetic Demo Mode';
+      demoToggleBtn.title = 'Try the synthetic demo';
+      document.getElementById('demo-tag-label').textContent = 'Try demo';
     }
     demoToggleBtn.addEventListener('click', () => {
       const active = isDemoMode();
@@ -1317,6 +1671,7 @@ function updateIndicatorsBadge(activeList = null) {
   const countBadge = document.getElementById('tv-ind-count');
   if (countBadge) {
     countBadge.textContent = list.length;
+    countBadge.closest('button')?.setAttribute('aria-label', `Indicators ${list.length}`);
   }
   const activeTabCount = document.getElementById('tv-active-tab-count');
   if (activeTabCount) {
@@ -1329,7 +1684,10 @@ function isIndicatorPickerOpen() {
   return modal && modal.classList.contains('open');
 }
 
-function openIndicatorPicker() {
+let indicatorPickerOpener;
+
+function openIndicatorPicker(event) {
+  indicatorPickerOpener = event?.currentTarget || document.activeElement;
   const modal = document.getElementById('tv-indicator-picker-modal');
   const backdrop = document.getElementById('tv-indicator-picker-backdrop');
   const appRoot = document.getElementById('mara-app');
@@ -1348,7 +1706,7 @@ function openIndicatorPicker() {
   const input = document.getElementById('tv-ind-search-input');
   if (input) {
     input.value = currentIndicatorSearch;
-    setTimeout(() => input.focus(), 50);
+    input.focus();
   }
 }
 
@@ -1364,11 +1722,14 @@ function closeIndicatorPicker() {
   if (backdrop) backdrop.classList.remove('open');
   // Restore the background app to the tab order.
   if (appRoot) appRoot.removeAttribute('inert');
+  indicatorPickerOpener?.focus();
+  indicatorPickerOpener = null;
 }
 
 function renderIndicatorList() {
   const listContainer = document.getElementById('tv-indicator-list');
   if (!listContainer) return;
+  const searchStatus = document.getElementById('tv-ind-search-status');
 
   const activeInstances = chartInstance ? chartInstance.getActiveIndicatorsList() : [];
   const activeDefIds = new Set(activeInstances.map((i) => i.id));
@@ -1377,6 +1738,7 @@ function renderIndicatorList() {
 
   // If "Active" tab is selected: show active indicator instances with visibility, settings, remove
   if (currentIndicatorCategory === 'active') {
+    searchStatus.textContent = '';
     if (activeInstances.length === 0) {
       listContainer.innerHTML = `
         <div style="padding: 32px 16px; text-align: center; color: var(--text-dim); font-size: 13px;">
@@ -1388,7 +1750,7 @@ function renderIndicatorList() {
 
     listContainer.innerHTML = activeInstances
       .map((inst) => {
-        const paramStr = Object.values(inst.params).join(', ');
+        const paramStr = Object.values(inst.params).filter((value) => value !== '').join(', ');
         return `
           <div class="tv-ind-card" data-instance-id="${inst.instanceId}">
             <div class="tv-ind-card-left">
@@ -1396,7 +1758,7 @@ function renderIndicatorList() {
               <div class="tv-ind-info">
                 <div class="tv-ind-name-row">
                   <span class="tv-ind-name">${inst.name}</span>
-                  <span class="tv-ind-short">(${inst.short} ${paramStr})</span>
+                  <span class="tv-ind-short">(${inst.short}${paramStr ? ` ${paramStr}` : ''})</span>
                   <span class="tv-ind-group-tag">${inst.pane === 'overlay' ? 'Overlay' : 'Sub-Pane'}</span>
                   ${inst.unavailable ? `<span class="tv-ind-warning-tag">${inst.unavailableReason}</span>` : ''}
                 </div>
@@ -1404,13 +1766,13 @@ function renderIndicatorList() {
               </div>
             </div>
             <div class="tv-ind-card-right">
-              <button class="pane-btn act-ind-eye-btn" data-inst="${inst.instanceId}" title="Toggle Visibility" style="font-size: 13px;">
+              <button class="pane-btn act-ind-eye-btn" data-inst="${inst.instanceId}" aria-label="Toggle visibility" aria-pressed="${inst.visible}" style="font-size: 13px;">
                 ${inst.visible ? '👁' : 'Ø'}
               </button>
-              <button class="pane-btn act-ind-gear-btn" data-inst="${inst.instanceId}" title="Parameters" style="font-size: 13px;">
+              <button class="pane-btn act-ind-gear-btn" data-inst="${inst.instanceId}" aria-label="Parameters" style="font-size: 13px;">
                 ⚙
               </button>
-              <button class="pane-btn pane-btn-close act-ind-remove-btn" data-inst="${inst.instanceId}" title="Remove Indicator" style="font-size: 13px;">
+              <button class="pane-btn pane-btn-close act-ind-remove-btn" data-inst="${inst.instanceId}" aria-label="Remove indicator" style="font-size: 13px;">
                 ✕
               </button>
             </div>
@@ -1444,24 +1806,17 @@ function renderIndicatorList() {
   }
 
   // Filter indicators by category
-  let indicators = getAllIndicators();
+  let indicators = searchIndicators(currentIndicatorSearch);
   if (currentIndicatorCategory === 'favorites') {
     indicators = indicators.filter((ind) => favs.has(ind.id));
+  } else if (currentIndicatorCategory === 'advanced') {
+    indicators = indicators.filter((ind) => ind.advanced);
   } else if (currentIndicatorCategory !== 'all') {
     indicators = indicators.filter((ind) => ind.group === currentIndicatorCategory);
   }
 
-  // Filter by search query
-  if (currentIndicatorSearch.trim()) {
-    const q = currentIndicatorSearch.trim().toLowerCase();
-    indicators = indicators.filter(
-      (ind) =>
-        ind.name.toLowerCase().includes(q) ||
-        ind.short.toLowerCase().includes(q) ||
-        ind.id.toLowerCase().includes(q) ||
-        (ind.formula && ind.formula.toLowerCase().includes(q))
-    );
-  }
+  searchStatus.textContent = currentIndicatorSearch.trim()
+    ? `${indicators.length} matching ${indicators.length === 1 ? 'study' : 'studies'}` : '';
 
   if (indicators.length === 0) {
     listContainer.innerHTML = `
@@ -1477,7 +1832,8 @@ function renderIndicatorList() {
       const isFav = favs.has(ind.id);
       const isActive = activeDefIds.has(ind.id);
       const volumeMissing = ind.needsVolume && !instrumentHasVolume;
-      const paramStr = Object.entries(ind.params).map(([k, v]) => `${k}: ${v}`).join(', ');
+      const paramStr = Object.entries(ind.params).filter(([, value]) => value !== '')
+        .map(([key, value]) => `${key}: ${value}`).join(', ');
 
       return `
         <div class="tv-ind-card" data-ind-id="${ind.id}">
@@ -1493,7 +1849,7 @@ function renderIndicatorList() {
                 <span class="tv-ind-group-tag">${ind.group}</span>
                 ${volumeMissing ? `<span class="tv-ind-warning-tag" title="This instrument does not report trading volume">Volume unavailable</span>` : ''}
               </div>
-              <div class="tv-ind-formula" title="${ind.formula}">${ind.formula} · <span style="color: var(--text-muted);">${paramStr}</span></div>
+              <div class="tv-ind-formula" title="${ind.formula}">${ind.formula}${paramStr ? ` · ${paramStr}` : ''}</div>
             </div>
           </div>
           <div class="tv-ind-card-right">
@@ -1512,6 +1868,9 @@ function renderIndicatorList() {
       e.stopPropagation();
       const id = btn.getAttribute('data-fav-id');
       toggleFavorite(id);
+      const focus = listContainer.querySelector(`[data-fav-id="${CSS.escape(id)}"]`)
+        || document.querySelector('#tv-ind-category-tabs .active');
+      focus?.focus({ preventScroll: true });
     });
   });
 
@@ -1534,6 +1893,9 @@ function renderIndicatorList() {
         }
       }
       renderIndicatorList();
+      const focus = listContainer.querySelector(`[data-add-id="${CSS.escape(indId)}"]`)
+        || document.querySelector('#tv-ind-category-tabs .active');
+      focus?.focus({ preventScroll: true });
     });
   });
 }
@@ -1564,17 +1926,18 @@ function openIndicatorSettings(instanceId) {
         ${paramDefs
           .map((p) => {
             const currentVal = inst.params[p.key] ?? p.default;
+            const attributes = p.type === 'date'
+              ? ''
+              : `min="${p.min ?? 1}" max="${p.max ?? 500}" step="${p.step ?? 1}" required`;
             return `
               <div class="tv-ind-settings-row">
                 <label for="param-input-${p.key}">${p.name}</label>
                 <input
-                  type="number"
+                  type="${p.type}"
                   id="param-input-${p.key}"
-                  data-key="${p.key}"
+                  name="${p.key}"
                   value="${currentVal}"
-                  min="${p.min ?? 1}"
-                  max="${p.max ?? 500}"
-                  step="${p.step ?? 1}"
+                  ${attributes}
                 />
               </div>
             `;
@@ -1590,6 +1953,7 @@ function openIndicatorSettings(instanceId) {
 
   if (modal) modal.classList.add('open');
   if (backdrop) backdrop.classList.add('open');
+  bodyEl?.querySelector('input')?.focus();
 }
 
 function closeIndicatorSettings() {
@@ -1610,6 +1974,8 @@ function setupIndicatorControls() {
   const searchInput = document.getElementById('tv-ind-search-input');
   const clearSearchBtn = document.getElementById('tv-ind-clear-search');
   const categoryTabs = document.querySelectorAll('#tv-ind-category-tabs .tv-ind-tab');
+  const libraryCount = document.getElementById('tv-ind-library-count');
+  if (libraryCount) libraryCount.textContent = String(getAllIndicators().length);
 
   if (indBtn) indBtn.addEventListener('click', openIndicatorPicker);
   if (railIndBtn) railIndBtn.addEventListener('click', openIndicatorPicker);
@@ -1639,9 +2005,12 @@ function setupIndicatorControls() {
 
   // Category tabs
   categoryTabs.forEach((tab) => {
-    tab.addEventListener('click', (e) => {
-      categoryTabs.forEach((t) => t.classList.remove('active'));
-      tab.classList.add('active');
+    tab.setAttribute('aria-pressed', String(tab.classList.contains('active')));
+    tab.addEventListener('click', () => {
+      for (const option of categoryTabs) {
+        option.classList.toggle('active', option === tab);
+        option.setAttribute('aria-pressed', String(option === tab));
+      }
       currentIndicatorCategory = tab.getAttribute('data-category');
       renderIndicatorList();
     });
@@ -1651,7 +2020,7 @@ function setupIndicatorControls() {
   const settingsCloseBtn = document.getElementById('close-indicator-settings-btn');
   const settingsBackdrop = document.getElementById('tv-indicator-settings-backdrop');
   const settingsResetBtn = document.getElementById('tv-ind-settings-reset');
-  const settingsSaveBtn = document.getElementById('tv-ind-settings-save');
+  const settingsForm = document.getElementById('tv-indicator-settings-modal');
 
   if (settingsCloseBtn) settingsCloseBtn.addEventListener('click', closeIndicatorSettings);
   if (settingsBackdrop) settingsBackdrop.addEventListener('click', closeIndicatorSettings);
@@ -1668,16 +2037,14 @@ function setupIndicatorControls() {
     });
   }
 
-  if (settingsSaveBtn) {
-    settingsSaveBtn.addEventListener('click', () => {
+  if (settingsForm) {
+    settingsForm.addEventListener('submit', (event) => {
+      event.preventDefault();
       if (!currentSettingsInstanceId || !chartInstance) return;
-      const inputs = document.querySelectorAll('#tv-ind-settings-body input[data-key]');
-      const newParams = {};
-      inputs.forEach((inp) => {
-        const key = inp.getAttribute('data-key');
-        const val = parseFloat(inp.value);
-        if (!isNaN(val)) newParams[key] = val;
-      });
+      const inputs = [...settingsForm.querySelectorAll('input[name]')];
+      const newParams = Object.fromEntries(inputs.map((input) => [
+        input.name, input.type === 'date' ? input.value : input.valueAsNumber,
+      ]));
       chartInstance.updateIndicatorParams(currentSettingsInstanceId, newParams);
       closeIndicatorSettings();
       if (isIndicatorPickerOpen()) renderIndicatorList();
@@ -1690,9 +2057,7 @@ function setupIndicatorControls() {
     eventsBtn.addEventListener('click', () => {
       showChartEvents = !showChartEvents;
       eventsBtn.classList.toggle('active', showChartEvents);
-      if (chartInstance && currentOverviewData?.corporate_events?.events) {
-        chartInstance.setEventMarkers(showChartEvents ? currentOverviewData.corporate_events.events : []);
-      }
+      updateChartEventMarkers();
     });
   }
 
@@ -1729,22 +2094,6 @@ function setupTradingViewChromeControls() {
   // Track previous sidebar drawer state before entering fullscreen
   let wasSidebarOpenBeforeFullscreen = null;
 
-  const triggerChartResize = () => {
-    if (chartInstance) {
-      chartInstance.resize();
-    }
-    requestAnimationFrame(() => {
-      if (chartInstance) chartInstance.resize();
-    });
-    setTimeout(() => {
-      if (chartInstance) chartInstance.resize();
-    }, 60);
-    setTimeout(() => {
-      if (chartInstance) chartInstance.resize();
-    }, 180);
-    window.dispatchEvent(new Event('resize'));
-  };
-
   const enterFullscreen = () => {
     if (!chartPanel) return;
     // Record current sidebar state
@@ -1762,7 +2111,8 @@ function setupTradingViewChromeControls() {
     chartPanel.classList.add('chart-fullscreen-mode');
     document.body.classList.add('chart-fullscreen-active');
     if (fsBtn) fsBtn.classList.add('active');
-    triggerChartResize();
+    fsBtn?.setAttribute('aria-pressed', 'true');
+    chartInstance?.resize();
   };
 
   const exitFullscreen = () => {
@@ -1770,6 +2120,8 @@ function setupTradingViewChromeControls() {
     chartPanel.classList.remove('chart-fullscreen-mode');
     document.body.classList.remove('chart-fullscreen-active');
     if (fsBtn) fsBtn.classList.remove('active');
+    fsBtn?.setAttribute('aria-pressed', 'false');
+    if (['fib', 'ray', 'time'].includes(chartInstance?.tools.mode)) chartInstance.tools.setMode(null);
 
     // Restore previous sidebar state exactly as the user had it
     if (wasSidebarOpenBeforeFullscreen === true && drawer) {
@@ -1783,7 +2135,7 @@ function setupTradingViewChromeControls() {
     }
     wasSidebarOpenBeforeFullscreen = null;
 
-    triggerChartResize();
+    chartInstance?.resize();
   };
 
   if (fsBtn && chartPanel) {
@@ -1792,12 +2144,6 @@ function setupTradingViewChromeControls() {
         exitFullscreen();
       } else {
         enterFullscreen();
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && chartPanel.classList.contains('chart-fullscreen-mode')) {
-        exitFullscreen();
       }
     });
   }
@@ -1809,72 +2155,36 @@ function setupTradingViewChromeControls() {
       if (chartInstance) {
         const isEnabled = chartInstance.toggleCrosshair();
         railCrosshair.classList.toggle('active', isEnabled);
+        railCrosshair.setAttribute('aria-pressed', String(isEnabled));
       }
     });
   }
 
-  // 5. Left Rail: Chart Type Toggle (Candles -> Heikin Ashi -> Hollow Candles -> Area -> Line -> Candles)
-  const railChartType = document.getElementById('tv-rail-chart-type');
-  const chartTypes = ['candles', 'heikin_ashi', 'hollow_candles', 'area', 'line'];
-  if (railChartType) {
-    // Initialize button state from localStorage
-    const savedChartType = localStorage.getItem(getAccountStorageKey('apex_chart_type')) || 'candles';
-    railChartType.setAttribute('data-type', savedChartType);
-    railChartType.title = `Chart Type: ${savedChartType.charAt(0).toUpperCase() + savedChartType.slice(1)}`;
-    // Update button content to show first letter of chart type
-    const initialButtonContent = savedChartType
-      .split('_')
-      .map(part => part.charAt(0))
-      .join('')
-      .toUpperCase();
-    const railChartTypeSymbol = railChartType.querySelector('.tv-tb-symbol');
-    if (railChartTypeSymbol) railChartTypeSymbol.textContent = initialButtonContent;
-
-    let lastClick = 0;
-    railChartType.addEventListener('click', (e) => {
-        const now = Date.now();
-        const doubleClick = (now - lastClick) < 300;
-        lastClick = now;
-
-        if (doubleClick) {
-          // Double-click: reset to default chart type (candles)
-          const nextType = 'candles';
-          railChartType.setAttribute('data-type', nextType);
-          railChartType.title = `Chart Type: Candles`;
-          // Update button content to show first letter of chart type
-          const buttonContent = nextType
-            .split('_')
-            .map(part => part.charAt(0))
-            .join('')
-            .toUpperCase();
-          const railChartTypeSymbol = railChartType.querySelector('.tv-tb-symbol');
-          if (railChartTypeSymbol) railChartTypeSymbol.textContent = buttonContent;
-          if (chartInstance) {
-            chartInstance.setChartType(nextType);
-          }
-          showToast(`Chart View: Candles (Reset)`, 'info');
-        } else {
-          // Single-click: cycle to next chart type
-          const currentType = railChartType.getAttribute('data-type') || 'candles';
-          const nextIdx = (chartTypes.indexOf(currentType) + 1) % chartTypes.length;
-          const nextType = chartTypes[nextIdx];
-          railChartType.setAttribute('data-type', nextType);
-          railChartType.title = `Chart Type: ${nextType.charAt(0).toUpperCase() + nextType.slice(1)}`;
-          // Update button content to show first letter of chart type
-          const buttonContent = nextType
-            .split('_')
-            .map(part => part.charAt(0))
-            .join('')
-            .toUpperCase();
-          const railChartTypeSymbol = railChartType.querySelector('.tv-tb-symbol');
-          if (railChartTypeSymbol) railChartTypeSymbol.textContent = buttonContent;
-          if (chartInstance) {
-            chartInstance.setChartType(nextType);
-          }
-          showToast(`Chart View: ${nextType.toUpperCase().replace('_', ' ')}`, 'info');
-        }
-      });
+  const chartTypes = Object.keys(chartTypeLabels);
+  for (const button of document.querySelectorAll('#tv-rail-chart-type, #tv-tb-chart-type')) {
+    button.addEventListener('click', event => {
+      if (!chartInstance) return;
+      const index = chartTypes.indexOf(chartInstance.chartType);
+      chartInstance.setChartType(event.detail > 1 ? 'candles' : chartTypes[(index + 1) % chartTypes.length]);
+      syncChartControlsToPreferences();
+    });
   }
+
+  document.getElementById('chart-zoom-out')?.addEventListener('click', () => chartInstance?.zoom(1));
+  document.getElementById('chart-zoom-in')?.addEventListener('click', () => chartInstance?.zoom(-1));
+
+  document.getElementById('tv-volume-btn')?.addEventListener('click', event => {
+    if (!chartInstance) return;
+    chartInstance.showVolume = !chartInstance.showVolume;
+    event.currentTarget.setAttribute('aria-pressed', String(chartInstance.showVolume));
+    chartInstance.render();
+  });
+
+  document.getElementById('tv-measure-btn')?.addEventListener('click', () => {
+    if (!chartInstance) return;
+    chartInstance.setMeasureMode(!chartInstance.measuring);
+    if (chartInstance.measuring) chartInstance.canvas.focus();
+  });
 
   // 6. Left Rail: Fit / Reset Content View
   const railFit = document.getElementById('tv-rail-fit');
@@ -1882,6 +2192,7 @@ function setupTradingViewChromeControls() {
     railFit.addEventListener('click', () => {
       if (chartInstance) {
         chartInstance.resetView();
+        syncChartControlsToPreferences();
         showToast('Chart View Reset', 'info');
       }
     });
@@ -1902,6 +2213,7 @@ function setupTradingViewChromeControls() {
     resetBtn.addEventListener('click', () => {
       if (chartInstance) {
         chartInstance.resetView();
+        syncChartControlsToPreferences();
         showToast('Chart View Reset', 'info');
       }
     });
@@ -1943,21 +2255,17 @@ function setupTradingViewChromeControls() {
 
   if (logBtn) {
     logBtn.addEventListener('click', () => {
-      const isLog = logBtn.classList.toggle('active');
-      if (pctBtn) pctBtn.classList.remove('active');
-      if (chartInstance) {
-        chartInstance.setScaleMode(isLog ? 'log' : 'normal');
-      }
+      if (!chartInstance || chartInstance.tools.comparison) return;
+      chartInstance.setScaleMode(chartInstance.scaleMode === 'log' ? 'normal' : 'log');
+      syncChartControlsToPreferences();
     });
   }
 
   if (pctBtn) {
     pctBtn.addEventListener('click', () => {
-      const isPct = pctBtn.classList.toggle('active');
-      if (logBtn) logBtn.classList.remove('active');
-      if (chartInstance) {
-        chartInstance.setScaleMode(isPct ? 'pct' : 'normal');
-      }
+      if (!chartInstance || chartInstance.tools.comparison) return;
+      chartInstance.setScaleMode(chartInstance.scaleMode === 'pct' ? 'normal' : 'pct');
+      syncChartControlsToPreferences();
     });
   }
 
@@ -2103,7 +2411,10 @@ export function updateChartTelemetry(meta) {
 
   // 2. Market Session Badge
   if (marketBadge) {
-    if (currentMarketSession === 'OPEN') {
+    if (currentMarketSession === 'UNAVAILABLE') {
+      marketBadge.textContent = 'SESSION UNKNOWN';
+      marketBadge.className = 'tv-market-badge';
+    } else if (currentMarketSession === 'OPEN') {
       marketBadge.textContent = 'MARKET OPEN';
       marketBadge.className = 'tv-market-badge open';
     } else if (currentMarketSession === 'PRE_MARKET' || currentMarketSession === 'PRE-MARKET') {
@@ -2126,7 +2437,9 @@ export function updateChartTelemetry(meta) {
 
   // 3. Status Bar Telemetry
   if (bbStatus) {
-    if (currentMarketSession === 'CLOSED') {
+    if (currentMarketSession === 'UNAVAILABLE') {
+      bbStatus.textContent = `${lastKnownExchange} · Session calendar unavailable`;
+    } else if (currentMarketSession === 'CLOSED') {
       bbStatus.textContent = `${lastKnownExchange} · Market Closed`;
     } else if (currentMarketSession === 'HOLIDAY') {
       bbStatus.textContent = `${lastKnownExchange} · Trading Holiday`;
@@ -2261,18 +2574,24 @@ export function syncHeaderPriceFromQuote(quote, currSym = '₹') {
 }
 
 export function startIntradayChartWorker(symbol, interval) {
+  const worker = ++chartWorkerRun;
+  chartWorkerRequest?.abort();
   if (chartUpdateInterval) {
     clearInterval(chartUpdateInterval);
     chartUpdateInterval = null;
   }
   window.stopChartWorker = () => {
+    ++chartWorkerRun;
+    chartWorkerRequest?.abort();
     if (chartUpdateInterval) {
       clearInterval(chartUpdateInterval);
       chartUpdateInterval = null;
     }
   };
   window.startIntradayChartWorker = startIntradayChartWorker;
-  if (isDemoMode()) return;
+  if (isDemoMode() || updatesPaused || currentActiveWorkspace !== 'analyze') return;
+  const controller = new AbortController();
+  chartWorkerRequest = controller;
 
   const activeInt = interval || currentChartInterval || '1m';
   const isIntraday = ['1m', '2m', '5m', '15m', '30m', '60m', '1h', '90m'].includes(activeInt);
@@ -2286,8 +2605,8 @@ export function startIntradayChartWorker(symbol, interval) {
     isChartUpdateBusy = true;
     try {
       if (isIntraday) {
-        const data = await api.getMarketCandles(symbol, activeInt, currentChartRange || '1d');
-        if (currentSymbol !== symbol) return; // Drop stale ticker ticks
+        const data = await api.getMarketCandles(symbol, activeInt, currentChartRange || '1d', controller.signal);
+        if (currentSymbol !== symbol || worker !== chartWorkerRun) return;
         if (data) {
           const prevSession = currentMarketSession;
           currentMarketSession = (data.session || data.market_status || 'CLOSED').toUpperCase();
@@ -2307,8 +2626,8 @@ export function startIntradayChartWorker(symbol, interval) {
           }
         }
       } else {
-        const overview = await api.getStockOverview(symbol);
-        if (currentSymbol !== symbol) return;
+        const overview = await api.getStockOverview(symbol, controller.signal);
+        if (currentSymbol !== symbol || worker !== chartWorkerRun) return;
         if (overview && (overview.symbol === symbol || !overview.symbol)) {
           currentOverviewData = overview;
           chartInstance.patchLatestBar(overview);
@@ -2328,7 +2647,7 @@ export function startIntradayChartWorker(symbol, interval) {
         }
       }
     } catch (e) {
-      console.warn('Chart update poll skipped:', e);
+      if (!controller.signal.aborted) console.warn('Chart update poll skipped:', e);
     } finally {
       isChartUpdateBusy = false;
     }
@@ -2416,27 +2735,60 @@ function setupWatchlistControls() {
   const clearBtn = document.getElementById('clear-watchlist-btn');
 
   const tvSidebarToggle = document.getElementById('tv-sidebar-toggle-btn');
+  const app = document.getElementById('mara-app');
+  const overlay = matchMedia('(width < 1024px)');
+  let opener;
 
-  const openDrawer = () => {
+  const syncDrawerModality = () => {
+    const modal = overlay.matches && drawer.classList.contains('open');
+    app.inert = modal;
+    const skipLink = document.querySelector('.skip-to-content-link');
+    if (skipLink) skipLink.inert = modal;
+    backdrop.classList.toggle('open', modal);
+    if (modal) {
+      drawer.setAttribute('role', 'dialog');
+      drawer.setAttribute('aria-modal', 'true');
+      if (!drawer.contains(document.activeElement)) closeBtn.focus({ preventScroll: true });
+    } else {
+      drawer.removeAttribute('role');
+      drawer.removeAttribute('aria-modal');
+    }
+  };
+  overlay.addEventListener('change', syncDrawerModality);
+
+  const openDrawer = (trigger, section) => {
+    if (drawer.classList.contains('open') && trigger === opener && trigger.classList.contains('active')) {
+      closeDrawer();
+      return;
+    }
+    opener = trigger;
     if (drawer) drawer.classList.add('open');
-    if (backdrop && window.innerWidth < 1024) backdrop.classList.add('open');
+    drawer?.removeAttribute('inert');
     if (tvSidebarToggle) tvSidebarToggle.classList.add('active');
     document.body.classList.add('watchlist-drawer-open');
-    localStorage.setItem(getAccountStorageKey('apex_watchlist_drawer_open'), 'true');
-    refreshWatchlistUI();
+    toggleBtn?.setAttribute('aria-expanded', 'true');
+    document.getElementById('alerts-modal-toggle')?.setAttribute('aria-expanded', 'true');
+    switchTab(section);
+    syncDrawerModality();
+    closeBtn.focus({ preventScroll: true });
     if (chartInstance) {
       setTimeout(() => chartInstance.resize(), 50);
     }
   };
 
   const closeDrawer = () => {
+    const restoreFocus = drawer.contains(document.activeElement);
+    drawer?.setAttribute('inert', '');
     if (drawer) drawer.classList.remove('open');
-    if (backdrop) backdrop.classList.remove('open');
+    syncDrawerModality();
+    if (restoreFocus) opener?.focus({ preventScroll: true });
+    opener = undefined;
     if (tvSidebarToggle) tvSidebarToggle.classList.remove('active');
     toggleBtn?.classList.remove('active');
     document.getElementById('alerts-modal-toggle')?.classList.remove('active');
     document.body.classList.remove('watchlist-drawer-open');
-    localStorage.setItem(getAccountStorageKey('apex_watchlist_drawer_open'), 'false');
+    toggleBtn?.setAttribute('aria-expanded', 'false');
+    document.getElementById('alerts-modal-toggle')?.setAttribute('aria-expanded', 'false');
     if (chartInstance) {
       setTimeout(() => chartInstance.resize(), 50);
     }
@@ -2445,8 +2797,7 @@ function setupWatchlistControls() {
 
   if (toggleBtn) {
     toggleBtn.addEventListener('click', () => {
-      openDrawer();
-      switchTab('watchlist');
+      openDrawer(toggleBtn, 'watchlist');
     });
   }
   if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
@@ -2455,8 +2806,7 @@ function setupWatchlistControls() {
   const navAlertsBtn = document.getElementById('alerts-modal-toggle');
   if (navAlertsBtn) {
     navAlertsBtn.addEventListener('click', () => {
-      openDrawer();
-      switchTab('alerts');
+      openDrawer(navAlertsBtn, 'alerts');
     });
   }
 
@@ -2477,7 +2827,8 @@ function setupWatchlistControls() {
     if (themeToggleBtn) {
       themeToggleBtn.title = isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme';
     }
-    localStorage.setItem('mara-theme', theme);
+    document.querySelector('meta[name="color-scheme"]').content = theme;
+    try { localStorage.setItem('mara-theme', theme); } catch {}
     // Remove transition suppression after a frame to allow new theme transitions
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -2487,7 +2838,7 @@ function setupWatchlistControls() {
     });
   };
 
-  const initialTheme = localStorage.getItem('mara-theme') || 'dark';
+  const initialTheme = document.documentElement.classList.contains('light-theme') ? 'light' : 'dark';
   applyTheme(initialTheme);
 
   if (themeToggleBtn) {
@@ -2503,8 +2854,7 @@ function setupWatchlistControls() {
       if (drawer && drawer.classList.contains('open')) {
         closeDrawer();
       } else {
-        openDrawer();
-        switchTab(tabAlerts?.classList.contains('active') ? 'alerts' : 'watchlist');
+        openDrawer(tvSidebarToggle, tabAlerts?.classList.contains('active') ? 'alerts' : 'watchlist');
       }
     });
   }
@@ -2516,6 +2866,8 @@ function setupWatchlistControls() {
   const viewAlerts = document.getElementById('tv-drawer-view-alerts');
 
   const switchTab = (tab) => {
+    tabWl?.setAttribute('aria-pressed', String(tab === 'watchlist'));
+    tabAlerts?.setAttribute('aria-pressed', String(tab === 'alerts'));
     toggleBtn?.classList.toggle('active', tab !== 'alerts');
     document.getElementById('alerts-modal-toggle')?.classList.toggle('active', tab === 'alerts');
     if (tab === 'alerts') {
@@ -2540,15 +2892,8 @@ function setupWatchlistControls() {
   const tbAlertBtn = document.getElementById('tv-tb-alert-btn');
   if (tbAlertBtn) {
     tbAlertBtn.addEventListener('click', () => {
-      openDrawer();
-      switchTab('alerts');
+      openDrawer(tbAlertBtn, 'alerts');
     });
-  }
-
-  // Keep legacy drawer closed by default; context panel is the primary right inspector
-  const savedState = localStorage.getItem(getAccountStorageKey('apex_watchlist_drawer_open'));
-  if (savedState === 'true') {
-    openDrawer();
   }
 
   // Star Toggle Button
@@ -2635,11 +2980,16 @@ async function refreshWatchlistUI() {
   const drawerBadge = document.getElementById('watchlist-drawer-badge');
   const listContainer = document.getElementById('watchlist-items-list');
 
-  if (navCount) navCount.textContent = symbols.length;
+  if (navCount) {
+    navCount.textContent = symbols.length;
+    navCount.closest('button')?.setAttribute('aria-label', `Watchlist ${symbols.length}`);
+  }
   if (drawerBadge) drawerBadge.textContent = `${symbols.length} saved`;
   if (!listContainer) return;
 
   if (symbols.length === 0) {
+    const monitor = document.getElementById('workspace-watchlist-container');
+    if (monitor) monitor.innerHTML = '<p class="monitor-watchlist-empty">Your watchlist is empty. Search for an asset and add it to start tracking.</p>';
     listContainer.innerHTML = `
       <div class="watchlist-empty-state" style="padding: 24px 12px; text-align: center;">
         <svg class="star-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:22px;height:22px;color:var(--text-dim);margin-bottom:6px"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
@@ -2826,40 +3176,50 @@ function renderWatchlistRows(quotes) {
 
   // Populate Monitor Workspace Watchlist
   if (wsContainer) {
+    const rows = quotes.map(item => ({ item, trend: sparklineSvg(item.sparkline_data) }));
+    const showTrend = rows.some(({ trend }) => trend);
     wsContainer.innerHTML = `
-      <table class="screener-table">
+      <table class="monitor-watchlist-table" aria-labelledby="monitor-watchlist-title">
         <thead>
           <tr>
-            <th data-sort="symbol" class="sortable">Symbol <span class="sort-indicator" data-col="symbol"></span></th>
-            <th data-sort="name" class="sortable">Name <span class="sort-indicator" data-col="name"></span></th>
-            <th data-sort="price" class="sortable">Price <span class="sort-indicator" data-col="price"></span></th>
-            <th data-sort="change" class="sortable">Change % <span class="sort-indicator" data-col="change"></span></th>
-            <th>Status</th>
-            <th>Actions</th>
+            <th scope="col">Asset</th>
+            <th scope="col" class="text-right">Last price</th>
+            <th scope="col" class="text-right">Change %</th>
+            <th scope="col">Exchange</th>
+            ${showTrend ? '<th scope="col">Trend</th>' : ''}
+            <th scope="col">Actions</th>
           </tr>
         </thead>
         <tbody>
-          ${quotes.map((item) => {
+          ${rows.map(({ item, trend }) => {
             const sym = item.symbol;
-            const isUp = (item.change || 0) >= 0;
-            const chgClass = isUp ? 'chg-up' : 'chg-down';
-            const chgGlyph = isUp ? '+ ' : '− ';
             const curr = item.currency_symbol || getCurrencySymbol(sym, item.currency);
             const decimals = sym.includes('=X') ? 4 : 2;
             const isPending = item.status === 'pending';
-            const hasIntraday = item.intraday_change_24h != null;
-            const intradayChg = item.intraday_change_24h || 0;
+            const change = item.change_pct;
+            const changeClass = change > 0 ? 'gain' : change < 0 ? 'loss' : '';
+            const monitorPrice = item.current_price != null
+              ? provenance(decimals === 4 ? `${curr}${Number(item.current_price).toFixed(4)}` : quotePrice(Number(item.current_price), curr), {
+                label: `${sym} last price`, details: overviewQuoteDetails(item, 'MARA watchlist snapshot'),
+              }) : formatWithState(item.current_price, 'unavailable');
+            const chartHref = router.formatSymbolRoute(sym, 'chart');
             return `
-              <tr data-symbol="${sym}" data-price="${item.current_price}" data-change="${item.change_pct || 0}">
-                <td class="screener-sym-col">${sym}</td>
-                <td style="font-weight: 500;">${item.name || sym}</td>
-                <td class="screener-price-col">${isPending ? '<span class="meta-badge" style="color:#fbbf24;">Awaiting data</span>' : (item.current_price != null ? `${curr}${Number(item.current_price).toFixed(decimals)}` : formatWithState(item.current_price, 'unavailable'))}</td>
-                <td><span class="tape-chg ${chgClass}">${item.change_pct == null ? formatWithState(null, 'unavailable') : `${chgGlyph}${Math.abs(item.change_pct).toFixed(2)}%`}</span></td>
-                <td><span style="font-size: 11px; color: var(--text-dim);">${item.exchange || 'Active'}</span></td>
+              <tr data-symbol="${sym}">
+                <th scope="row">
+                  <a class="monitor-asset" href="#${chartHref}">
+                    <strong>${escapeHtml(item.name || sym)}</strong>
+                    ${item.name && item.name !== sym ? `<small>${escapeHtml(sym)}</small>` : ''}
+                  </a>
+                </th>
+                <td class="text-right" data-label="Last price">${isPending ? 'Awaiting data' : monitorPrice}</td>
+                <td class="text-right ${changeClass}" data-label="Change %">${quoteMovement(change, '%')}</td>
+                <td data-label="Exchange">${escapeHtml(item.exchange || '—')}</td>
+                ${showTrend ? `<td data-label="Trend">${trend || '—'}</td>` : ''}
                 <td>
-                  <span class="sparkline-mini" data-symbol="${sym}" aria-label="Price trend" tabindex="0"></span>
-                  <button class="wl-btn wl-btn-alert" data-symbol="${sym}" style="padding: 3px 10px; font-size: 11px; margin-left: 6px; background: rgba(232, 179, 78, 0.2); border-color: var(--accent); color: var(--accent);">Alert</button>
-                  <button class="wl-btn wl-btn-danger ws-remove-btn" data-del="${sym}" style="padding: 3px 10px; font-size: 11px; margin-left: 6px;">Remove</button>
+                  <div class="monitor-row-actions">
+                    <button type="button" class="wl-btn wl-btn-alert" data-symbol="${sym}" aria-label="Set alert for ${sym}">Alert</button>
+                    <button type="button" class="wl-btn wl-btn-danger ws-remove-btn" data-del="${sym}" aria-label="Remove ${sym} from watchlist">Remove</button>
+                  </div>
                 </td>
               </tr>
             `;
@@ -2867,12 +3227,6 @@ function renderWatchlistRows(quotes) {
         </tbody>
       </table>
     `;
-    wsContainer.querySelectorAll('.ws-inspect-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const sym = btn.getAttribute('data-symbol');
-        if (sym) router.navigate(router.formatSymbolRoute(sym, currentAnalyzeTab || 'chart'));
-      });
-    });
     wsContainer.querySelectorAll('.ws-remove-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const sym = btn.getAttribute('data-del');
@@ -2933,24 +3287,298 @@ function generateSparklineSvg(isUp, seedStr = '') {
   `;
 }
 
+function overviewQuoteDetails(quote, fallback) {
+  if (isDemoMode()) return 'MARA synthetic market fixture.';
+  const source = quote.source || quote.provenance?.primary_source || fallback;
+  const timestamp = quote.source_timestamp || quote.retrieved_at || quote.provenance?.retrieved_at;
+  return `Source: ${source}. ${timestamp ? `As of ${timestamp}.` : 'Timestamp unavailable.'}`;
+}
+
+async function renderBenchmarkPair() {
+  const panel = document.getElementById('compare-benchmark-pair');
+  const output = document.getElementById('pair-quote-rows');
+  if (!marketDataCache) await loadMarketOverview();
+  if (panel.hidden) return;
+  const quotes = marketQuotes(marketDataCache);
+  output.innerHTML = benchmarkMeta.slice(0, 2).map(({ name, symbol, curr }) => {
+    const quote = quotes.get(symbol);
+    const price = quotePrice(quote?.price, curr);
+    const movement = quoteMovement(quote?.change_pct, '%');
+    const details = overviewQuoteDetails(quote || {}, 'MARA market snapshot');
+    return `<tr>
+      <th scope="row">${name}</th>
+      <td>${quote ? provenance(price, { label: `${name} last price`, details }) : price}</td>
+      <td>${quote ? provenance(movement, { label: `${name} session change`, details }) : movement}</td>
+    </tr>`;
+  }).join('');
+}
+
+function updateTickerQuote(button, quote, currency) {
+  const change = quote.change_pct;
+  button.classList.toggle('is-positive', change > 0);
+  button.classList.toggle('is-negative', change < 0);
+  button.querySelector('.market-ticker-value').textContent = quotePrice(quote.price, currency);
+  button.querySelector('.market-ticker-percent').textContent = quoteMovement(change, '%');
+}
+
+function benchmarkDayRange(price, low, high, currency) {
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || high < low) return 'Unavailable';
+  const position = high === low ? 50 : 100 * (price - low) / (high - low);
+  const marker = Number.isFinite(price) && price >= low && price <= high
+    ? `<span class="benchmark-range-marker" style="--range-position: ${position}%"></span>`
+    : '';
+  return `<div class="benchmark-range">
+    <div class="benchmark-range-labels"><span>${quotePrice(low, currency)}</span><span>${quotePrice(high, currency)}</span></div>
+    <div class="benchmark-range-track" aria-hidden="true">${marker}</div>
+  </div>`;
+}
+
+let renderedBenchmarkSnapshot;
+let renderedBenchmarkStale;
+function renderBenchmarkTable(snapshot) {
+  const tableBody = document.getElementById('markets-indices-table-body');
+  const stale = Boolean(snapshot?.is_stale);
+  if (!tableBody || (renderedBenchmarkSnapshot === snapshot && renderedBenchmarkStale === stale)) return;
+  renderedBenchmarkSnapshot = snapshot;
+  renderedBenchmarkStale = stale;
+  const lookup = marketQuotes(snapshot);
+  const sessionTelemetry = getMarketSessionTelemetry();
+  const sessionByRegion = {
+    india: sessionTelemetry.nse,
+    americas: sessionTelemetry.nyse,
+    europe: sessionTelemetry.lse,
+    asia: sessionTelemetry.tyo,
+  };
+
+  const isValidPrice = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const isValidNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
+  const processedBenchmarks = benchmarkMeta.map((m) => {
+    const live = lookup.get(m.symbol);
+    let rawPrice = null;
+    let rawChg = null;
+    let rawPct = null;
+    let rawHigh = null;
+    let rawLow = null;
+    let source = null;
+    let sourceTimestamp = null;
+    let isStale = Boolean(snapshot?.is_stale);
+    let marketClosed = false;
+
+    if (live) {
+      if (isValidPrice(live.price)) rawPrice = live.price;
+      if (isValidNum(live.change)) rawChg = live.change;
+      if (isValidNum(live.change_pct)) rawPct = live.change_pct;
+      if (isValidPrice(live.high)) rawHigh = live.high;
+      if (isValidPrice(live.low)) rawLow = live.low;
+      if (live.source) source = live.source;
+      sourceTimestamp = live.source_timestamp || live.retrieved_at;
+      if (live.is_stale) isStale = true;
+    } else if (!live && (sessionByRegion[m.regionCode] || '').includes('CLOSED')) {
+      // For indices in closed sessions, show "Market Closed" instead of dashes
+      marketClosed = true;
+    }
+
+    return {
+      ...m,
+      price: rawPrice,
+      change: rawChg,
+      change_pct: rawPct,
+      high: rawHigh,
+      low: rawLow,
+      source,
+      source_timestamp: sourceTimestamp || (rawPrice != null ? snapshot?.retrieved_at : null),
+      sparkline_data: live?.sparkline_data,
+      is_stale: isStale,
+      session_status: sessionByRegion[m.regionCode] || 'UNAVAILABLE',
+      market_closed: marketClosed,
+      // Pass feed_health so downstream rendering knows if Indices feed is offline
+      indices_feed_health: snapshot?.feed_health?.Indices || null,
+    };
+  });
+
+  tableBody.innerHTML = processedBenchmarks
+    .map((m, idx) => {
+      const hasValidPrice = m.price != null;
+      // Show "Market Closed" for indices in closed session with no price data
+      const isMarketClosed = m.market_closed || (m.symbol.startsWith('^') && !hasValidPrice && (sessionByRegion[m.regionCode] || '').includes('CLOSED'));
+      // If feed_health is explicitly OFFLINE, show dashes instead of "Market Closed"
+      // to distinguish "no data / feed offline" from "market closed but price known"
+      const isFeedOffline = m.indices_feed_health === 'OFFLINE' && !hasValidPrice;
+      const priceDisplay = isFeedOffline
+        ? 'Unavailable'
+        : isMarketClosed
+        ? 'Market Closed'
+        : hasValidPrice
+        ? quotePrice(m.price, m.curr)
+        : 'Unavailable';
+      const hasChange = m.change_pct != null;
+      const isUp = hasChange && m.change_pct > 0.0001;
+      const isDown = hasChange && m.change_pct < -0.0001;
+      const chgDisplay = quoteMovement(isFeedOffline || isMarketClosed ? null : m.change);
+      const pctDisplay = quoteMovement(isFeedOffline || isMarketClosed ? null : m.change_pct, '%');
+      const chgClass = isFeedOffline ? '' : (isMarketClosed ? '' : (!hasChange ? '' : isUp ? 'gain' : isDown ? 'loss' : ''));
+      const pctClass = isFeedOffline ? '' : (isMarketClosed ? '' : (!hasChange ? '' : isUp ? 'gain' : isDown ? 'loss' : ''));
+
+      // Region badge
+      const regionTagClass = {
+        'india': 'india',
+        'americas': 'americas',
+        'europe': 'europe',
+        'asia': 'asia',
+        'asia-pacific': 'asia'
+      }[m.regionCode] || 'india';
+
+      const asOf = Date.parse(m.source_timestamp);
+      const updatedDisplay = snapshot?.demo_mode ? '—' : Number.isFinite(asOf)
+        ? `${benchmarkTime.format(asOf)} IST`
+        : m.is_stale ? 'Stale' : 'Unavailable';
+      const highDisplay = quotePrice(isFeedOffline ? null : m.high, m.curr);
+      const lowDisplay = quotePrice(isFeedOffline ? null : m.low, m.curr);
+      const sparkline = sparklineSvg(m.sparkline_data);
+      const details = snapshot?.demo_mode ? 'MARA synthetic market fixture with optional simulated ticks.'
+        : `Provider: ${m.source || 'Unavailable'}. ${Number.isFinite(asOf) ? `As of ${new Date(asOf).toISOString()}.` : 'Timestamp unavailable.'}`;
+      const sourceValue = (value, raw, label) => Number.isFinite(raw) && !isFeedOffline
+        ? provenance(value, { label: `${m.name} ${label}`, details })
+        : value;
+
+      const isDefaultActive = idx === 0;
+
+      return `
+        <tr class="benchmark-row ${isDefaultActive ? 'active-row' : ''}${isMarketClosed ? ' market-closed' : ''}"
+            data-region="${m.regionCode}"
+            data-sym="${m.symbol}"
+            data-currency="${m.curr}"
+            tabindex="0"
+            role="row">
+          <td class="col-region">
+            <span class="region-badge ${regionTagClass}">${m.tag}</span>
+          </td>
+          <td class="col-name" data-sort-value="${m.name}">
+            <span class="benchmark-identity">
+              <span class="region-badge ${regionTagClass}">${m.tag}</span>
+              <span><strong>${m.name}</strong><small>${m.symbol}</small></span>
+            </span>
+          </td>
+          <td class="col-symbol"${isMarketClosed ? ' style="color: var(--text-muted);"' : ''}>${m.symbol}</td>
+          <td class="col-price text-right" data-prev-price="${m.prev_price || ''}" data-sort-value="${m.price ?? ''}">
+            ${sourceValue(priceDisplay, m.price, 'last price')}
+          </td>
+          <td data-sort-value="${m.change ?? ''}" class="col-change text-right ${chgClass}">${sourceValue(chgDisplay, m.change, 'point change')}</td>
+          <td data-sort-value="${m.change_pct ?? ''}" class="col-pct text-right ${pctClass}">${sourceValue(pctDisplay, m.change_pct, 'percent change')}</td>
+          <td data-sort-value="${m.high ?? ''}" class="col-high text-right">${sourceValue(highDisplay, m.high, 'session high')}</td>
+          <td data-sort-value="${m.low ?? ''}" class="col-low text-right">${sourceValue(lowDisplay, m.low, 'session low')}</td>
+          <td class="col-range">${benchmarkDayRange(isFeedOffline ? null : m.price, isFeedOffline ? null : m.low, isFeedOffline ? null : m.high, m.curr)}</td>
+          <td class="col-sparkline">
+            <div class="sparkline-mini" data-symbol="${m.symbol}">${sparkline || '<span class="benchmark-no-series">No series</span>'}</div>
+          </td>
+          <td class="col-updated text-right" data-sort-value="${Number.isFinite(asOf) ? asOf : ''}">${updatedDisplay}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  sortBenchmarkRows(tableBody.closest('table'));
+
+  // Default Context Inspector state on Markets load (NIFTY 50)
+  if (processedBenchmarks.length > 0 && currentActiveWorkspace === 'markets') {
+    renderMarketInspector('index', processedBenchmarks[0]);
+  }
+
+  // Update footer
+  updateBenchmarkFooter(processedBenchmarks, snapshot);
+
+  // Wire Row Interactions:
+  // Single Click: Inspect security context
+  // Double Click: Open chart analysis workstation
+  // Keyboard Enter / Space: Open chart analysis workstation
+  // Arrow keys: Navigate between rows (roving tabindex)
+  const benchmarkRows = Array.from(tableBody.querySelectorAll('.benchmark-row'));
+  benchmarkRows.forEach((row, idx) => {
+    const sym = row.getAttribute('data-sym');
+    const found = processedBenchmarks.find((b) => b.symbol === sym);
+
+    // All benchmark rows are focusable (tabindex="0") for accessibility
+    row.setAttribute('tabindex', '0');
+    row.setAttribute('role', 'row');
+
+    const activateRow = () => {
+      benchmarkRows.forEach((r) => {
+        r.classList.remove('active-row');
+      });
+      row.classList.add('active-row');
+      row.focus({ preventScroll: true });
+      if (found) {
+        const quote = marketQuotes(snapshot).get(sym);
+        renderMarketInspector('index', { ...found, ...quote });
+      }
+    };
+
+    row.addEventListener('click', (event) => {
+      if (!event.target.closest('.provenance-trigger')) activateRow();
+    });
+
+    row.addEventListener('dblclick', (event) => {
+      if (sym && !event.target.closest('.provenance-trigger')) {
+        router.navigate(router.formatSymbolRoute(sym, 'chart'));
+      }
+    });
+
+    row.addEventListener('keydown', (e) => {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activateRow();
+        if (sym) {
+          router.navigate(router.formatSymbolRoute(sym, 'chart'));
+        }
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const visibleRows = Array.from(tableBody.rows).filter((item) => !item.hidden);
+        const currentIdx = visibleRows.indexOf(row);
+        const nextIdx = e.key === 'ArrowDown'
+          ? Math.min(currentIdx + 1, visibleRows.length - 1)
+          : Math.max(currentIdx - 1, 0);
+        visibleRows[nextIdx]?.click();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        Array.from(tableBody.rows).find((item) => !item.hidden)?.click();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        Array.from(tableBody.rows).findLast((item) => !item.hidden)?.click();
+      }
+    });
+  });
+  applyBenchmarkPreferences();
+}
+
 function renderMarketTicker(data) {
   const track = document.getElementById('market-ticker-track');
   if (!track) return;
+  renderBenchmarkTable(data);
 
-  const symbols = ['^NSEI', '^BSESN', '^NSEBANK', '^GSPC', '^IXIC', '^FTSE', '^N225', 'GC=F', 'SI=F', 'BTC-USD'];
-  const assets = Object.values(data?.macro || {}).flat();
-  const bySymbol = new Map(assets.map((item) => [item.symbol, item]));
-  if (data?.hero?.price != null && !bySymbol.has('^NSEI')) {
-    bySymbol.set('^NSEI', { ...data.hero, symbol: '^NSEI', name: 'NIFTY 50' });
-  }
+  const symbols = ['^NSEI', '^BSESN', '^GSPC', '^IXIC'];
+  const bySymbol = marketQuotes(data);
   const available = symbols.map((symbol) => bySymbol.get(symbol))
-    .filter((item) => item?.price != null && Number.isFinite(Number(item.price)));
+    .filter((item) => Number.isFinite(item?.price) && item.price > 0);
 
   if (!available.length) {
     const empty = document.createElement('span');
     empty.className = 'market-ticker-empty';
     empty.textContent = 'Market snapshot unavailable';
-    track.replaceChildren(empty);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'ghost-btn';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', async () => {
+      empty.textContent = 'Loading market snapshot';
+      empty.classList.add('skeleton-text');
+      retry.disabled = true;
+      await loadMarketOverview(true);
+      await loadAndRenderSectorsAndMarketMap();
+      if (retry.isConnected) renderMarketTicker(marketDataCache);
+    });
+    track.replaceChildren(empty, retry);
     return;
   }
 
@@ -2961,17 +3589,11 @@ function renderMarketTicker(data) {
 
   for (const item of available) {
     const button = document.createElement('button');
-    const change = item.change_pct == null ? NaN : Number(item.change_pct);
-    const currency = ({
-      '^NSEI': '₹', '^BSESN': '₹', '^NSEBANK': '₹',
-      '^GSPC': '$', '^IXIC': '$', '^FTSE': '£', '^N225': '¥',
-      'GC=F': '$', 'SI=F': '$', 'BTC-USD': '$',
-    })[item.symbol] || '';
-    const decimals = item.symbol?.includes('=X') ? 4 : 2;
+    const currency = benchmarkMeta.find(benchmark => benchmark.symbol === item.symbol)?.curr || '$';
     button.type = 'button';
     button.dataset.symbol = item.symbol;
     if (item.symbol === focusedSymbol) focusedButton = button;
-    button.className = `market-ticker-item ${Number.isFinite(change) ? change >= 0 ? 'is-positive' : 'is-negative' : ''}`;
+    button.className = 'market-ticker-item';
     button.title = `${item.name || item.symbol} · Open in Analyze`;
 
     const identity = document.createElement('span');
@@ -2979,21 +3601,15 @@ function renderMarketTicker(data) {
     identity.textContent = item.name || item.symbol;
     const value = document.createElement('span');
     value.className = 'market-ticker-value';
-    value.textContent = `${currency}${Number(item.price).toLocaleString('en-US', {
-      minimumFractionDigits: decimals, maximumFractionDigits: decimals,
-    })}`;
     const movement = document.createElement('span');
     movement.className = 'market-ticker-movement';
-    const absoluteChange = document.createElement('span');
-    absoluteChange.className = 'market-ticker-change';
-    absoluteChange.textContent = item.change != null && Number.isFinite(Number(item.change))
-      ? `${Number(item.change) > 0 ? '+' : Number(item.change) < 0 ? '−' : ''}${currency}${Math.abs(Number(item.change)).toLocaleString('en-US', { maximumFractionDigits: decimals })}`
-      : '—';
-    const percentChange = document.createElement('span');
-    percentChange.className = 'market-ticker-percent';
-    percentChange.textContent = Number.isFinite(change) ? `${change > 0 ? '+' : ''}${change.toFixed(2)}%` : '—';
-    movement.append(absoluteChange, percentChange);
+    movement.classList.add('market-ticker-percent');
     button.append(identity, value, movement);
+    const chart = document.createElement('span');
+    chart.className = 'market-ticker-chart';
+    chart.innerHTML = sparklineSvg(item.sparkline_data, true);
+    button.append(chart);
+    updateTickerQuote(button, item, currency);
     button.addEventListener('click', () => {
       if (item.symbol) router.navigate(router.formatSymbolRoute(item.symbol, 'chart'));
     });
@@ -3004,59 +3620,7 @@ function renderMarketTicker(data) {
   focusedButton?.focus({ preventScroll: true });
 }
 
-// Backend Sync Status Toast Banner Management
-let syncToastTimeout = null;
-
-function showSyncStatus(message, isError = false) {
-  const toast = document.getElementById('backend-sync-toast');
-  if (!toast) return;
-
-  toast.style.display = 'flex';
-  toast.classList.add('visible');
-  toast.setAttribute('aria-hidden', 'false');
-
-  const messageEl = document.getElementById('sync-message');
-  if (messageEl) {
-    messageEl.textContent = message;
-  }
-
-  const icon = toast.querySelector('.sync-icon');
-  if (icon) {
-    icon.textContent = isError ? '⚠️' : '🔄';
-    if (isError) {
-      icon.style.animation = 'none';
-    } else {
-      icon.style.animation = 'spin 1s linear infinite';
-    }
-  }
-
-  // Auto-dismiss after 10 seconds
-  if (syncToastTimeout) clearTimeout(syncToastTimeout);
-  syncToastTimeout = setTimeout(() => {
-    toast.classList.remove('visible');
-    toast.setAttribute('aria-hidden', 'true');
-  }, 10000);
-}
-
-function hideSyncStatus() {
-  const toast = document.getElementById('backend-sync-toast');
-  if (toast) {
-    toast.classList.remove('visible');
-    toast.setAttribute('aria-hidden', 'true');
-  }
-  if (syncToastTimeout) clearTimeout(syncToastTimeout);
-}
-
-// Sync Status Toast Dismiss Handler
-const dismissBtn = document.getElementById('sync-dismiss-btn');
-if (dismissBtn) {
-  dismissBtn.addEventListener('click', () => {
-    hideSyncStatus();
-  });
-}
-
 // Load and Render Market Overview
-let lastMarketOverviewFetchDuration = 0;
 async function loadMarketOverview(force = false) {
   const now = Date.now();
   if (!force && marketDataCache?.macro && (now - lastMarketOverviewFetchTime < 60000)) {
@@ -3065,20 +3629,8 @@ async function loadMarketOverview(force = false) {
     return;
   }
 
-  // Show sync status toast during initial load or cold start
-  const isColdStart = !isDemoMode() && !marketDataCache?.macro?.Indices;
-  if (isColdStart) {
-    showSyncStatus('Connecting to backend...', false);
-    const coldBanner = document.getElementById('cold-start-banner');
-    if (coldBanner) {
-      coldBanner.style.display = 'block';
-    }
-  }
-
-  const fetchStart = Date.now();
   try {
     const data = await api.getMarketOverview();
-    lastMarketOverviewFetchDuration = Date.now() - fetchStart;
     const prevHero = (marketDataCache?.hero?.price != null) ? marketDataCache.hero : loadPersistedMarketSnapshot()?.hero;
     const hasLiveIndices = (data?.macro?.Indices || []).some((i) => typeof i.price === 'number' && i.price > 0);
     if (hasLiveIndices) {
@@ -3217,7 +3769,6 @@ async function loadMarketOverview(force = false) {
     }
 
     // Render Ticker Tape
-    renderTickerTape(data);
 
     // Render Macro Cards
     renderMacroCards();
@@ -3228,31 +3779,11 @@ async function loadMarketOverview(force = false) {
       skeleton.classList.add('loaded');
     }
 
-    // Hide sync status toast and cold-start banner
-    if (isColdStart) {
-      hideSyncStatus();
-      const coldBanner = document.getElementById('cold-start-banner');
-      if (coldBanner) {
-        coldBanner.style.display = 'none';
-      }
-    }
   } catch (err) {
     console.error('Failed to load market overview:', err);
-    hideSyncStatus();
-
-    const coldBanner = document.getElementById('cold-start-banner');
-    if (coldBanner) coldBanner.style.display = 'none';
-
-    // Show user-friendly error toast
-    toastError('Market data unavailable', 'Unable to load market overview. Check your connection.', {
-      duration: 6000,
-      action: {
-        label: 'Retry',
-        onClick: () => loadMarketOverview(true)
-      }
-    });
-    // Show sync status as delayed
-    showSyncStatus('Backend connection delayed. Using cached data...', true);
+    if (marketDataCache) marketDataCache.is_stale = true;
+    renderMarketStateBar(marketDataCache);
+    renderMarketTicker(marketDataCache);
 
     // Also show skeleton as error state
     const skeleton = document.getElementById('markets-skeleton');
@@ -3263,103 +3794,6 @@ async function loadMarketOverview(force = false) {
   }
 }
 
-// Render Top Ticker Tape
-function renderTickerTape(data) {
-  const tapeTrack = document.getElementById('ticker-tape-track');
-  if (!tapeTrack) return;
-
-  const items = [];
-  const seenSymbols = new Set();
-
-  if (data.hero) {
-    items.push(data.hero);
-    seenSymbols.add(data.hero.symbol);
-  }
-
-  if (data.macro) {
-    Object.values(data.macro).forEach((categoryList) => {
-      if (Array.isArray(categoryList)) {
-        categoryList.forEach((it) => {
-          // Skip duplicates - same symbol appearing in multiple categories
-          if (seenSymbols.has(it.symbol)) return;
-          seenSymbols.add(it.symbol);
-          items.push(it);
-        });
-      }
-    });
-  }
-
-  // Duplicate list to create seamless infinite scroll
-  const fullTape = [...items, ...items];
-
-  tapeTrack.innerHTML = fullTape
-    .map((item, idx) => {
-      const isUp = (item.change || 0) >= 0;
-      const chgClass = isUp ? 'chg-up' : 'chg-down';
-      const sign = isUp ? '+' : '−';
-      const isHeroItem = idx === 0 && (item.symbol === '^NSEI' || item === data.hero);
-      const valId = isHeroItem ? 'id="hero-price"' : '';
-      const badgeId = isHeroItem ? 'id="hero-change-badge"' : '';
-      const chgId = isHeroItem ? 'id="hero-change"' : '';
-
-      // Check if current item data is unavailable
-      const isItemUnavailable = item.price == null;
-
-      // If current data is unavailable, try to use cached data as fallback
-      let itemData = item;
-      let isUsingFallback = false;
-      if (isItemUnavailable && marketDataCache && marketDataCache.macro) {
-        // Search for this symbol in the cached macro data
-        let cachedItem = null;
-        Object.values(marketDataCache.macro).forEach((categoryList) => {
-          if (Array.isArray(categoryList)) {
-            const found = categoryList.find((it) => it.symbol === item.symbol);
-            if (found) cachedItem = found;
-          }
-        });
-        if (cachedItem && cachedItem.price != null) {
-          itemData = cachedItem;
-          isUsingFallback = true;
-        }
-      }
-
-      const formattedPrice = itemData.price != null
-        ? Number(itemData.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        : '—';
-
-      return `
-        <div class="tape-item" data-symbol="${item.symbol}" tabindex="0" role="button" aria-label="${itemData.name || itemData.symbol}, ${formattedPrice}, ${isItemUnavailable && !isUsingFallback ? 'unavailable' : `${sign}${Math.abs(itemData.change_pct || 0).toFixed(2)}% change`}${isUsingFallback ? ' (fallback)' : ''}">
-          <span class="tape-sym">${itemData.name || itemData.symbol}</span>
-          <span class="tape-val" ${valId}>${formattedPrice}</span>
-          <span class="tape-chg ${chgClass}" ${badgeId}>
-            <span ${chgId}>
-              ${isItemUnavailable && !isUsingFallback ? '—' :
-               `${sign}${Math.abs(itemData.change_pct || 0).toFixed(2)}%`}
-            </span>
-          </span>
-          ${isUsingFallback ? '<span class="tape-flag" aria-hidden="true" title="Last available price (markets closed)">*</span>' : ''}
-        </div>
-      `;
-    })
-    .join('');
-
-  // Click/Keyboard on tape item to view stock
-  tapeTrack.querySelectorAll('.tape-item').forEach((elem) => {
-    const activateItem = () => {
-      const sym = elem.getAttribute('data-symbol');
-      if (sym) router.navigate(router.formatSymbolRoute(sym, currentActiveTab || 'chart'));
-    };
-    elem.addEventListener('click', activateItem);
-    elem.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        activateItem();
-      }
-    });
-  });
-}
-
-// Render Macro Category Cards
 function renderMacroCards() {
   const container = document.getElementById('macro-cards-container');
   if (!container || !marketDataCache?.macro) return;
@@ -3479,9 +3913,50 @@ export function renderStockInspector(data, isUp) {
 }
 
 // Load Stock Header & Valuation & Chart with Race Condition Token
+function prepareChart() {
+  chartSetup ||= import('./chart.js').then(({ TerminalChart }) => {
+    const container = document.getElementById('tv-chart-container');
+    if (!container) return;
+    chartInstance = new TerminalChart(container, document.getElementById('chart-legend-box'), (activeList) => {
+      updateIndicatorsBadge(activeList);
+      const tools = chartInstance?.tools;
+      if (tools && !tools.panel.hidden && tools.view === 'objects') tools.renderPanel();
+      if (isIndicatorPickerOpen()) renderIndicatorList();
+    });
+    window.apexChartInstance = chartInstance;
+    window.apexPatchLatestBar = (data) => chartInstance?.patchLatestBar(data);
+    updateIndicatorsBadge(chartInstance.getActiveIndicatorsList());
+    syncChartControlsToPreferences();
+  }).catch((error) => {
+    chartSetup = undefined;
+    throw error;
+  });
+  return chartSetup;
+}
+
 async function loadStock(symbol, timeframe = '1y') {
+  renderTechnicalSnapshot(null);
+  cancelBacktest(true);
+  stockRequest?.abort();
+  chartRequest?.abort();
+  window.stopChartWorker?.();
+  currentCandles = [];
+  dailyPriceContext = undefined;
+  const controller = new AbortController();
+  stockRequest = controller;
   const token = ++currentLoadToken;
   currentSymbol = symbol;
+  currentOverviewData = null;
+  currentResearchData = null;
+  currentDeepResearchData = null;
+  currentV4Data = null;
+  researchLoadState = 'loading';
+  researchNewsRequest?.abort();
+  researchNewsState = undefined;
+  resetResearchPanels();
+  refreshResearchSummary();
+  await prepareChart();
+  if (token !== currentLoadToken) return;
   currentTimeframe = timeframe;
   updateStarBtn();
 
@@ -3525,16 +4000,21 @@ async function loadStock(symbol, timeframe = '1y') {
 
   try {
     // 1 & 2. Fetch Overview Fundamentals and Chart History in parallel
-    const overviewPromise = api.getStockOverview(symbol);
+    const overviewPromise = api.getStockOverview(symbol, controller.signal);
     const chartPromise = loadStockChart(symbol, token, activeInt, currentChartRange);
 
     const overview = await overviewPromise;
     if (token !== currentLoadToken) return; // Discard stale click response
     currentOverviewData = overview;
+    refreshResearchSummary();
+    if (currentResearchTab === 'news') renderNewsEvents(currentResearchData || {});
     renderStockOverview(overview);
 
-    await chartPromise;
-    if (overview.demo_snapshot_only) return;
+    if (overview?.demo_snapshot_only) {
+      finishResearchWithoutDetails();
+      await chartPromise;
+      return;
+    }
 
     // 3. Fetch Research Core Dossier & Multi-Year Statements
     loadStockResearch(symbol, token);
@@ -3547,8 +4027,10 @@ async function loadStock(symbol, timeframe = '1y') {
 
     // 6. Fetch Macro Explorer correlations
     loadAndRenderMacroExplorer(symbol);
+    await chartPromise;
   } catch (err) {
     if (token !== currentLoadToken) return;
+    finishResearchWithoutDetails();
     console.error(`Failed to load asset ${symbol}:`, err);
     toastError(`Could not load ${symbol} fundamentals: ${err.message?.replace(/^Error:\s*/, '') || 'Server unreachable'}`);
   }
@@ -3556,7 +4038,11 @@ async function loadStock(symbol, timeframe = '1y') {
 
 // Load Only Chart Data with Race Condition Token and Skeleton Shimmer
 async function loadStockChart(symbol, parentToken = null, interval = currentChartInterval, range = currentChartRange) {
-  const token = parentToken || ++currentLoadToken;
+  const token = parentToken ?? currentLoadToken;
+  chartRequest?.abort();
+  const controller = new AbortController();
+  chartRequest = controller;
+  window.stopChartWorker?.();
   const shimmer = document.getElementById('chart-skeleton-shimmer');
   if (shimmer) shimmer.classList.add('active');
 
@@ -3591,23 +4077,44 @@ async function loadStockChart(symbol, parentToken = null, interval = currentChar
   try {
     let historyData;
     if (isIntraday) {
-      historyData = await api.getMarketCandles(symbol, activeInt, range || '1d');
+      historyData = await api.getMarketCandles(symbol, activeInt, range || '1d', controller.signal);
     } else {
       const yfInterval = (activeInt === '1wk' || activeInt === 'W') ? '1wk' : ((activeInt === '1mo' || activeInt === 'M') ? '1mo' : '1d');
-      historyData = await api.getStockHistory(symbol, range || 'max', yfInterval);
+      historyData = await api.getStockHistory(symbol, range || 'max', yfInterval, controller.signal);
     }
-    if (token !== currentLoadToken) return; // Discard stale chart response
+    if (controller.signal.aborted || token !== currentLoadToken) return;
     currentCandles = historyData?.candles || [];
+    if (activeInt === '1d' || activeInt === 'D') {
+      const closes = currentCandles.slice(-200).map(bar => bar.close);
+      if (closes.length === 200 && closes.every(Number.isFinite)) {
+        const mean = values => values.reduce((sum, close) => sum + close, 0) / values.length;
+        const close = closes.at(-1);
+        const sma50 = mean(closes.slice(-50));
+        const sma200 = mean(closes);
+        const trend = close > Math.max(sma50, sma200) ? 'Above both averages'
+          : close < Math.min(sma50, sma200) ? 'Below both averages' : 'Mixed';
+        dailyPriceContext = { trend, sma50, sma200, close };
+        refreshResearchSummary();
+      }
+    }
     currentMarketStatus = historyData?.market_status || 'CLOSED';
+    const firstBar = currentCandles[0];
+    const lastBar = currentCandles.at(-1);
+    const date = (bar) => new Date(bar.time * 1000).toISOString().slice(0, 10);
+    const closeLabel = historyData?.price_precision === 4
+      ? formatCurrencyValue(lastBar?.close, symbol, historyData.currency, null, 4)
+      : formatPrice(lastBar?.close, symbol, historyData?.currency);
+    document.getElementById('tv-chart-container')?.setAttribute('aria-label',
+      lastBar
+        ? `${symbol} price chart from ${date(firstBar)} to ${date(lastBar)}. Last close ${closeLabel}.`
+        : `${symbol} price chart. ${historyData?.message || 'Price history unavailable.'}`);
 
     if (chartInstance) {
-      chartInstance.setData(historyData);
+      chartInstance.setData(historyData, false, activeRange);
       updateChartEventMarkers();
     }
     updateChartTelemetry(historyData);
-    if (historyData?.technical_snapshot) {
-      renderTechnicalSnapshot(historyData.technical_snapshot);
-    }
+    renderTechnicalSnapshot(historyData?.technical_snapshot);
     if (historyData?.observations) {
       renderObservations(historyData.observations);
     }
@@ -3633,7 +4140,7 @@ async function loadStockChart(symbol, parentToken = null, interval = currentChar
     startIntradayChartWorker(symbol, activeInt);
 
   } catch (err) {
-    if (token !== currentLoadToken) return;
+    if (controller.signal.aborted || token !== currentLoadToken) return;
     console.error(`Failed to load history for ${symbol}:`, err);
     if (chartInstance) {
       const errMsg = err.message?.includes('404')
@@ -3645,27 +4152,21 @@ async function loadStockChart(symbol, parentToken = null, interval = currentChar
         candles: [],
         message: errMsg
       });
+      document.getElementById('tv-chart-container')?.setAttribute('aria-label', `${symbol} price chart. ${errMsg}.`);
     }
   } finally {
-    if (token === currentLoadToken && shimmer) {
+    if (chartRequest === controller) chartRequest = undefined;
+    if (!chartRequest && shimmer) {
       shimmer.classList.remove('active');
     }
   }
 }
 
 function renderTechnicalSnapshot(snapshot) {
+  const panel = document.getElementById('drawer-asset-telemetry');
+  if (panel) panel.hidden = !snapshot;
   const trend = document.getElementById('snapshot-trend');
-  if (!trend) return;
-  if (!snapshot) {
-    trend.textContent = 'Loading...';
-    trend.dataset.state = 'loading';
-    const detail = document.getElementById('snapshot-trend-detail');
-    if (detail) detail.textContent = 'Calculating indicators...';
-    // Animate loading state
-    trend.style.opacity = '0.7';
-    setTimeout(() => { trend.style.opacity = ''; }, 1000);
-    return;
-  }
+  if (!trend || !snapshot) return;
   trend.textContent = snapshot.trend_context || 'Insufficient history';
   trend.dataset.state = (snapshot.trend_context || '').toLowerCase().replace(/\s+/g, '-');
   const detail = document.getElementById('snapshot-trend-detail');
@@ -3673,18 +4174,21 @@ function renderTechnicalSnapshot(snapshot) {
   const setMetric = (id, value, suffix = '%') => {
     const node = document.getElementById(id);
     if (!node) return;
-    if (value === null || value === undefined) {
-      // Show loading skeleton for missing values
-      node.textContent = '…';
-      node.style.opacity = '0.5';
-      node.style.animation = 'pulse 1.5s ease-in-out infinite';
-      node.dataset.direction = 'neutral';
-      return;
-    }
+    node.closest('.drawer-kpi-cell').hidden = !Number.isFinite(value);
+    if (!Number.isFinite(value)) return;
     // Clear loading styles
     node.style.opacity = '';
     node.style.animation = '';
-    node.textContent = Number.isFinite(value) ? `${value > 0 && id !== 'snapshot-rsi' ? '+' : ''}${value.toFixed(1)}${suffix}` : '—';
+    const methods = {
+      'snapshot-return-1m': ['1-month return', '100 × (latest close ÷ first close in the 1-month window − 1).'],
+      'snapshot-return-3m': ['3-month return', '100 × (latest close ÷ first close in the 3-month window − 1).'],
+      'snapshot-rsi': ['RSI (14)', '100 − 100 ÷ (1 + relative strength). Uses smoothed gains and losses over 14 daily closes.'],
+      'snapshot-drawdown': ['1-year maximum drawdown', 'Lowest percentage decline from a running closing-price peak over one year.'],
+    };
+    const [label, details] = methods[id];
+    node.innerHTML = Number.isFinite(value)
+      ? provenance(`${value > 0 && id !== 'snapshot-rsi' ? '+' : ''}${value.toFixed(1)}${suffix}`, { kind: 'calculation', label, details })
+      : 'Insufficient history';
     node.dataset.direction = Number.isFinite(value) ? (value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral') : 'neutral';
   };
   setMetric('snapshot-return-1m', snapshot.return_1m_pct);
@@ -3695,19 +4199,29 @@ function renderTechnicalSnapshot(snapshot) {
 
 function updateChartEventMarkers() {
   if (!chartInstance) return;
-  if (!showChartEvents || !currentDeepResearchData?.corporate_events?.events) {
-    chartInstance.setEventMarkers([]);
-    return;
-  }
-  const events = currentDeepResearchData.corporate_events.events;
-  const markers = events.map((ev) => ({
-    time: ev.date,
-    position: ev.type === 'EARNINGS' ? 'aboveBar' : 'belowBar',
-    color: ev.color || '#fbbf24',
-    shape: ev.type === 'EARNINGS' ? 'arrowDown' : 'circle',
-    text: ev.badge || ev.type,
+  const corporate = (currentDeepResearchData?.corporate_events?.events || [])
+    .filter(event => event?.date && (event.title || event.type))
+    .map(event => ({
+      time: event.date,
+      title: event.title || event.type,
+      source: isDemoMode() ? 'Synthetic demo fixture' : event.publisher || event.source || 'Corporate events data',
+      url: event.source_url || event.url || event.link,
+      publication: event.published_at || event.published_date,
+      color: event.color || '#fbbf24',
+    }));
+  const filings = archivedCompanyDisclosures(currentSymbol).map(item => ({
+    time: item.published_date,
+    title: item.title,
+    source: item.publisher,
+    url: item.link,
+    publication: item.published_date,
+    color: '#53adb9',
   }));
-  chartInstance.setEventMarkers(markers);
+  const events = [...corporate, ...filings]
+    .sort((a, b) => Date.parse(b.time) - Date.parse(a.time))
+    .map((event, key) => ({ ...event, key }));
+  chartInstance.tools.setEvents(events);
+  chartInstance.setEventMarkers(showChartEvents ? events : []);
 }
 
 // Track previous price for 300ms live-price flash
@@ -3728,7 +4242,10 @@ function renderStockOverview(data) {
   if (stockName) stockName.textContent = data.name || data.symbol;
   if (stockSymbol) stockSymbol.textContent = data.symbol;
   if (stockSector) stockSector.textContent = `${data.sector || 'General'} / ${data.industry || 'Market'}`;
-  if (stockMcap) stockMcap.textContent = `MCap: ${data.market_cap_str || '—'}`;
+  if (stockMcap) {
+    stockMcap.hidden = !data.market_cap_str || data.market_cap_str === '—';
+    stockMcap.textContent = stockMcap.hidden ? '' : `MCap: ${data.market_cap_str}`;
+  }
 
   const decimals = data.symbol.includes('=X') ? 4 : 2;
   const isUp = (data.change || 0) >= 0;
@@ -3738,7 +4255,7 @@ function renderStockOverview(data) {
   const currSym = data.currency_symbol || getCurrencySymbol(data.symbol, data.currency);
 
   if (stockPrice) {
-    stockPrice.textContent = data.current_price != null ? `${currSym}${data.current_price.toFixed(decimals)}` : '—';
+    stockPrice.textContent = data.current_price != null ? `${currSym}${data.current_price.toFixed(decimals)}` : 'Quote unavailable';
 
     // Live-price 300ms flash (emerald / rose)
     if (lastStockPrice !== null && data.current_price !== lastStockPrice) {
@@ -3752,7 +4269,8 @@ function renderStockOverview(data) {
   }
 
   if (stockChangePct) {
-    stockChangePct.textContent = `${sign}${chgVal} (${sign}${chgPct}%)`;
+    stockChangePct.textContent = data.change != null && data.change_pct != null
+      ? `${sign}${chgVal} (${sign}${chgPct}%)` : '';
   }
   if (stockChangeBadge) {
     stockChangeBadge.className = `hero-change-badge ${isUp ? 'chg-up' : 'chg-down'}`;
@@ -4018,16 +4536,120 @@ function renderObservations(obs) {
 }
 
 
+function resetResearchPanels() {
+  for (const [id, message] of [
+    ['news-container', 'Loading attributed news…'],
+    ['quarterly-earnings-container', 'Loading quarterly results…'],
+    ['corporate-events-container', 'Loading corporate actions…'],
+    ['whatchanged-kpis-grid', 'No 30-day comparison available for this asset.'],
+    ['whatchanged-observations-container', ''],
+    ['anomalies-list-container', 'No anomaly results available for this asset.'],
+    ['data-quality-grid', 'No data quality report available for this asset.'],
+  ]) {
+    document.getElementById(id).textContent = message;
+  }
+}
+
+function finishResearchWithoutDetails() {
+  researchLoadState = 'unavailable';
+  renderNewsEvents({});
+  renderQuarterlyEarnings(null);
+  renderCorporateEvents(null);
+  refreshResearchSummary();
+}
+
+function refreshResearchSummary() {
+  if (currentActiveWorkspace !== 'research') return;
+  if (currentResearchTab === 'overview') renderResearchOverview();
+  if (currentResearchTab === 'report') renderOneClickReport(currentOverviewData, currentResearchData, currentDeepResearchData, currentV4Data);
+}
+
+function renderResearchOverview() {
+  const quote = currentOverviewData;
+  const research = currentResearchData;
+  const quarters = (currentDeepResearchData?.quarterly_earnings || []).filter(item => item.period_date).slice(0, 4);
+  document.getElementById('research-company').textContent = research?.name || quote?.name || currentSymbol || 'Research';
+  const sector = research?.market_position?.sector || research?.overview?.sector || quote?.sector;
+  const industry = research?.market_position?.industry || research?.overview?.industry || quote?.industry;
+  document.getElementById('research-identity').textContent = [...new Set([currentSymbol, sector, industry].filter(Boolean))].join(' · ');
+
+  const currency = quote?.currency_symbol || research?.currency_symbol
+    || benchmarkMeta.find(benchmark => benchmark.symbol === currentSymbol)?.curr
+    || getCurrencySymbol(currentSymbol || '', quote?.currency || research?.currency);
+  const cap = quote?.market_cap ?? research?.market_position?.market_cap;
+  const price = quote?.current_price ?? research?.price_structure?.current_price;
+  const pe = quote?.pe_trailing ?? research?.research_dossier?.valuation_peer_context?.current_pe;
+  const source = overviewQuoteDetails(quote || research || {}, 'Company research snapshot');
+  const displayPrice = currentSymbol?.includes('=X') && Number.isFinite(price)
+    ? formatCurrencyValue(price, currentSymbol, quote?.currency || research?.currency)
+    : quotePrice(price, currency);
+  const risk = currentDeepResearchData?.volatility_and_drawdown;
+  const trend = dailyPriceContext;
+  const volatilityShift = Number.isFinite(risk?.annualized_volatility_30d) && Number.isFinite(risk?.annualized_volatility_1y)
+    ? risk.annualized_volatility_30d - risk.annualized_volatility_1y : null;
+  const distanceFromHigh = Number.isFinite(price) && quote?.high_52w > 0
+    ? 100 * (price / quote.high_52w - 1) : null;
+  const formatPercent = value => Number.isFinite(value) ? quoteMovement(value, '%') : null;
+  const rows = [
+    ['Last price', Number.isFinite(price) ? displayPrice : null, 'source', source],
+    ['Since previous close', formatPercent(quote?.change_pct), 'source', source],
+    ['50 / 200 DMA', trend?.trend, 'calculation', trend
+      ? `Daily close ${quotePrice(trend.close, currency)}. 50 DMA ${quotePrice(trend.sma50, currency)}. 200 DMA ${quotePrice(trend.sma200, currency)}.` : ''],
+    ['Distance from 52-week high', formatPercent(distanceFromHigh), 'calculation', 'Last price divided by the 52-week high, minus one.'],
+    ['Max drawdown', formatPercent(risk?.max_drawdown_pct), 'calculation', 'Largest decline from a running peak in the available history.'],
+    ['30d annualized volatility', formatPercent(risk?.annualized_volatility_30d), 'calculation', 'Annualized standard deviation of daily returns over 30 days.'],
+    ['30d vs 1y volatility', volatilityShift == null ? null : quoteMovement(volatilityShift, ' pp'), 'calculation',
+      '30-day annualized volatility minus one-year annualized volatility, in percentage points.'],
+    ['Market cap', Number.isFinite(cap) ? formattedUnits(cap, currency) : null, 'source', source],
+    ['Trailing P/E', Number.isFinite(pe) ? `${pe.toFixed(2)}×` : null, 'calculation',
+      isDemoMode() ? 'MARA synthetic company data.' : 'Share price divided by trailing twelve-month earnings per share.'],
+    ['52-week range', Number.isFinite(quote?.low_52w) && Number.isFinite(quote?.high_52w)
+      ? `${quotePrice(quote.low_52w, currency)}–${quotePrice(quote.high_52w, currency)}` : null, 'source', source],
+  ].filter(([, value]) => value != null);
+  const facts = document.getElementById('research-facts');
+  facts.innerHTML = rows.map(([label, value, kind, details]) =>
+    `<div><dt>${label}</dt><dd>${provenance(value, { label, kind, details })}</dd></div>`).join('');
+  facts.hidden = rows.length === 0;
+  const status = document.getElementById('research-status');
+  status.textContent = rows.length ? '' : researchLoadState === 'loading'
+    ? 'Loading company data…' : 'No company figures are available for this asset.';
+  document.getElementById('research-source').textContent = isDemoMode()
+    ? '' : research?.provenance?.primary_source || quote?.data_source || '';
+  document.getElementById('research-latest-quarter').hidden = quarters.length === 0;
+  const quarterRows = document.getElementById('research-quarter-rows');
+  quarterRows.replaceChildren();
+  if (quarters.length) {
+    document.getElementById('research-quarter-revenue').textContent = isDemoMode() ? 'Revenue (demo units)' : 'Revenue';
+    for (const quarter of quarters) {
+      const row = quarterRows.insertRow();
+      const label = document.createElement('th');
+      label.scope = 'row';
+      label.textContent = quarter.period_date;
+      row.append(label);
+      row.insertCell().textContent = quarter.revenue_str ?? '—';
+      row.insertCell().textContent = Number.isFinite(quarter.net_margin_pct) ? `${quarter.net_margin_pct}%` : '—';
+    }
+    document.getElementById('research-earnings-link').href = `#${router.formatWorkspaceRoute('research', currentSymbol, 'earnings')}`;
+  }
+  document.getElementById('research-retry').hidden = researchLoadState !== 'unavailable' || Boolean(quote?.demo_snapshot_only);
+}
+
 // Fetch and Render Research Core Workspaces
 async function loadStockResearch(symbol, token) {
   try {
     const data = await api.getStockResearch(symbol);
     if (token !== currentLoadToken) return;
     currentResearchData = data;
-    renderResearchWorkspaces(data);
+    researchLoadState = data ? 'ready' : 'unavailable';
+    if (data) renderResearchWorkspaces(data);
+    else renderNewsEvents({});
   } catch (err) {
     if (token !== currentLoadToken) return;
+    researchLoadState = 'unavailable';
+    renderNewsEvents({});
     console.warn(`Research fetch non-fatal notice for ${symbol}:`, err);
+  } finally {
+    if (token === currentLoadToken) refreshResearchSummary();
   }
 }
 
@@ -4265,7 +4887,7 @@ function renderFinancialTimeline(data) {
   const yearsHeader = items.map((it) => `<th>FY ${it.fiscal_year}</th>`).join('');
 
   container.innerHTML = `
-    <table class="timeline-table">
+      <table class="timeline-table">
       <thead>
         <tr>
           <th>Financial Statement Metric</th>
@@ -4348,6 +4970,14 @@ function renderPeerIntelligence(data) {
 
   const curr = data.currency_symbol || '$';
   const currPe = data.research_dossier?.valuation_peer_context?.current_pe;
+  const multiple = (value, label, details, unit = '×') => Number.isFinite(value)
+    ? provenance(`${value}${unit}`, {
+      kind: data.demo_mode ? 'source' : 'calculation', label,
+      details: data.demo_mode ? 'Value supplied by the MARA synthetic peer fixture.' : details,
+    })
+    : '—';
+  const priceEarnings = 'Closing share price divided by trailing twelve-month earnings per share.';
+
 
   container.innerHTML = `
     <table class="peer-table">
@@ -4370,12 +5000,12 @@ function renderPeerIntelligence(data) {
           <td style="color: var(--text); font-weight: 600;">${data.symbol}</td>
           <td>${data.name || data.symbol}</td>
           <td>${data.market_position?.market_cap_str || '—'}</td>
-          <td>${curr}${data.price_structure?.current_price?.toLocaleString()}</td>
+          <td>${quotePrice(data.price_structure?.current_price, curr)}</td>
           <td>—</td>
           <td>${currPe != null ? `${currPe}x` : '—'}</td>
-          <td style="color: var(--gain);">${data.research_dossier?.valuation_peer_context?.peer_median_roe != null ? 'Focus' : '—'}</td>
+          <td>${multiple(data.financials?.roe, 'Return on equity', 'Net income divided by shareholder equity, expressed as a percentage.', '%')}</td>
           <td>${data.research_dossier?.financial_trend_summary?.latest_margin_pct != null ? `${data.research_dossier.financial_trend_summary.latest_margin_pct}%` : '—'}</td>
-          <td>Verified</td>
+          <td>${multiple(data.financials?.debt_to_equity, 'Debt to equity', 'Total debt divided by shareholder equity.')}</td>
         </tr>
 
         <!-- Peer Rows -->
@@ -4385,11 +5015,11 @@ function renderPeerIntelligence(data) {
             const chgClass = isUp ? 'chg-up' : 'chg-down';
             return `
             <tr data-symbol="${p.symbol}" class="peer-clickable-row">
-              <td style="font-weight: 600; color: #ffffff;">${p.symbol}</td>
+              <td style="font-weight: 600; color: var(--text);">${p.symbol}</td>
               <td style="color: var(--text-secondary);">${p.name}</td>
-              <td>${p.market_cap_str || '—'}</td>
-              <td>${curr}${p.current_price?.toFixed(2) || '—'}</td>
-              <td><span class="tape-chg ${chgClass}">${isUp ? '+' : '−'}${Math.abs(p.change_pct || 0).toFixed(2)}%</span></td>
+              <td>${p.market_cap_str || (Number.isFinite(p.market_cap) ? formattedUnits(p.market_cap, getCurrencySymbol(p.symbol)) : '—')}</td>
+              <td>${quotePrice(p.current_price, curr)}</td>
+              <td>${Number.isFinite(p.change_pct) ? `<span class="tape-chg ${chgClass}">${quoteMovement(p.change_pct, '%')}</span>` : '—'}</td>
               <td>${p.pe_trailing != null ? `${p.pe_trailing}x` : '—'}</td>
               <td style="color: var(--accent-green);">${p.roe != null ? `${p.roe}%` : '—'}</td>
               <td>${p.profit_margin != null ? `${p.profit_margin}%` : '—'}</td>
@@ -4400,7 +5030,7 @@ function renderPeerIntelligence(data) {
           .join('')}
 
         <!-- Sector Median Benchmark Row -->
-        <tr style="background: #090a0f; border-top: 2px solid #20222e; font-weight: 700;">
+        <tr class="peer-median-row">
           <td colspan="5" style="text-align: left; color: var(--text-muted); text-transform: uppercase; font-size: 11px;">
             Sector Cohort Median Benchmark
           </td>
@@ -4414,7 +5044,8 @@ function renderPeerIntelligence(data) {
 
   // Clicking peer row opens that peer in the terminal
   container.querySelectorAll('.peer-clickable-row').forEach((row) => {
-    row.addEventListener('click', () => {
+    row.addEventListener('click', event => {
+      if (event.target.closest('.provenance-trigger')) return;
       const sym = row.getAttribute('data-symbol');
       if (sym) {
         if (currentActiveWorkspace === 'compare') {
@@ -4427,42 +5058,43 @@ function renderPeerIntelligence(data) {
   });
 }
 
+async function loadAttributedNews(retry = false) {
+  if (!currentSymbol || isDemoMode() || researchNewsState?.news_status === 'loading') return;
+  if (!retry && researchNewsState && Date.now() - researchNewsState.checkedAt < 15 * 60 * 1000) return;
+  researchNewsRequest?.abort();
+  const controller = new AbortController();
+  researchNewsRequest = controller;
+  const symbol = currentSymbol;
+  researchNewsState = { news_status: 'loading' };
+  renderNewsEvents(currentResearchData || {});
+
+  let result;
+  try {
+    result = await api.getAttributedNews(symbol, controller.signal);
+  } catch {
+    result = { news_status: 'unavailable' };
+  }
+  if (controller.signal.aborted || symbol !== currentSymbol) return;
+  researchNewsState = { ...(result || { news_status: 'unavailable' }), checkedAt: Date.now() };
+  renderNewsEvents(currentResearchData || {});
+}
+
 // Render Contextual News & Events (Tab 5)
 function renderNewsEvents(data) {
   const container = document.getElementById('news-container');
-  if (!container) return;
+  if (!container || !currentSymbol) return;
 
-  const items = data.news_events || [];
-  if (items.length === 0) {
-    container.innerHTML = `
-      <div style="grid-column: 1 / -1; padding: 32px; text-align: center; color: var(--text-muted); font-size: 13px;">
-        No verified press items cataloged for this symbol.
-      </div>
-    `;
-    return;
-  }
-
-  container.innerHTML = items
-    .map((item) => {
-      const impactClass = item.impact_area ? `impact-${item.impact_area.toLowerCase().replace(/[^a-z]/g, '-')}` : 'impact-corporate';
-      return `
-      <div class="news-event-card">
-        <div>
-          <div class="news-card-top">
-            <span class="news-impact-tag ${impactClass}">${item.impact_area}</span>
-            <span class="news-card-date">${item.published_date}</span>
-          </div>
-          <div class="news-card-title">${item.title}</div>
-          <div class="news-card-summary">${item.summary || 'Market press and regulatory disclosure coverage.'}</div>
-        </div>
-        <div class="news-card-footer">
-          <span>${item.publisher}</span>
-          <a href="${item.link}" target="_blank" rel="noopener noreferrer" class="news-source-link">Read Source ↗</a>
-        </div>
-      </div>
-    `;
-    })
-    .join('');
+  renderAttributedNews(container, {
+    symbol: currentSymbol,
+    data: { ...data, ...researchNewsState, news_events: [...(data.news_events || []), ...(researchNewsState?.news_events || [])] },
+    listing: internationalEquities.get(currentSymbol),
+    quote: currentOverviewData,
+    onRetry: () => loadAttributedNews(true),
+    state: researchLoadState,
+    demo: isDemoMode(),
+    actionLinks: researchJumpLinks(['earnings', 'whatchanged', 'anomalies', 'lab']),
+    priceLinks: researchJumpLinks(['whatchanged', 'anomalies']),
+  });
 }
 
 // Render Research Dossier Placeholder (Tab 6)
@@ -4509,9 +5141,9 @@ function renderResearchDossier(data) {
               .map(
                 (obs) => `
             <div class="dossier-observation-item">
-              <div class="dossier-observation-cat">${obs.category}</div>
+              <div class="dossier-observation-cat">Interpretation · ${obs.category}</div>
               <div class="dossier-observation-text">${obs.observation}</div>
-              <div class="dossier-observation-basis">Factual Basis: ${obs.factual_basis}</div>
+              <div class="dossier-observation-basis">${provenance('View factual basis', { kind: 'interpretation', label: obs.category, details: obs.factual_basis })}</div>
             </div>
           `
               )
@@ -4531,175 +5163,6 @@ function renderResearchDossier(data) {
   `;
 }
 
-// Load and Render Multi-Market Screener Matrix
-async function loadScreener(universe = 'indian_leaders') {
-  const tbody = document.getElementById('screener-table-body');
-  if (!tbody) return;
-
-  // Show skeleton rows while loading
-  tbody.innerHTML = renderScreenerSkeleton(7);
-
-  try {
-    const data = await api.getScreener(universe);
-    const items = data.items || [];
-    if (items.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">No screened assets returned.</td></tr>';
-      return;
-    }
-
-    currentScreenerAssets = items;
-    renderScreenerTable(items);
-  } catch (err) {
-    console.error('Failed to load screener:', err);
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--loss); padding: 20px;">Unable to load screener data.</td></tr>';
-    toastError('Screener unavailable', 'Unable to load screener data. Check your connection.', {
-      duration: 6000,
-      action: { label: 'Retry', onClick: () => loadScreener(universe) }
-    });
-  }
-}
-
-/**
- * Render skeleton rows for screener table
- */
-function renderScreenerSkeleton(rowCount = 7) {
-  const skeletonRow = () => `
-    <tr class="screener-skeleton-row">
-      <td><div class="skeleton-cell" style="width: 80px; height: 16px;"></div></td>
-      <td><div class="skeleton-cell" style="width: 180px; height: 16px;"></div></td>
-      <td><div class="skeleton-cell" style="width: 100px; height: 16px;"></div></td>
-      <td><div class="skeleton-cell" style="width: 80px; height: 16px;"></div></td>
-      <td><div class="skeleton-cell" style="width: 120px; height: 16px;"></div></td>
-      <td><div class="skeleton-cell" style="width: 80px; height: 28px;"></div></td>
-    </tr>
-  `;
-  return Array.from({ length: rowCount }, skeletonRow).join('');
-}
-
-// Render Screener Table Rows
-function renderScreenerTable(items) {
-  const tbody = document.getElementById('screener-table-body');
-  if (!tbody) return;
-  if (!items || items.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;"><div style="font-weight: 500; color: var(--text-dim); margin-bottom: 4px;">No assets match current screen criteria</div><div style="font-size: 11px;">Adjust filters or <button class="ghost-btn ghost-btn-sm" id="reset-screener-btn" style="margin-left: 6px;">Reset Filters</button></div><div style="font-size: 10px; margin-top: 4px; color: var(--text-muted);">Last screen: ${new Date().toLocaleTimeString()}</div></td></tr>`;
-    const resetBtn = tbody.querySelector('#reset-screener-btn');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        // Reset all filter inputs
-        document.querySelectorAll('.screener-filter-input').forEach(input => {
-          input.value = '';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-        document.querySelectorAll('.screener-filter-select').forEach(select => {
-          select.value = '';
-          select.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-      });
-    }
-    return;
-  }
-
-  // Sort by price descending by default
-  const sortedItems = items.toSorted((a, b) => (b.current_price || 0) - (a.current_price || 0));
-
-  tbody.innerHTML = sortedItems
-    .map((item) => {
-      const isUp = (item.change_pct || 0) >= 0;
-      const chgClass = isUp ? 'chg-up' : 'chg-down';
-      const chgGlyph = isUp ? '+ ' : '− ';
-      const currSym = item.currency_symbol || getCurrencySymbol(item.symbol, item.currency);
-      const priceStr = item.price != null ? `${currSym}${item.price.toFixed(item.symbol.includes('=X') ? 4 : 2)}` : '—';
-      const chgStr = item.change_pct != null ? `${chgGlyph}${Math.abs(item.change_pct).toFixed(2)}%` : '—';
-      const metricStr = item.market_cap_str || item.volume_str || (item.pe_trailing ? `P/E ${item.pe_trailing}x` : '—');
-
-      // Generate inline SVG sparkline for action column
-      const sparklineSvg = generateInlineSparkline(item);
-
-      return `
-        <tr data-symbol="${item.symbol}" tabindex="0" role="row" aria-label="${item.name || item.symbol} (${item.symbol}): ${priceStr}, change ${chgStr}">
-          <td class="screener-sym-col">${item.symbol}</td>
-          <td style="font-weight: 500;">${item.name || item.symbol}</td>
-          <td class="screener-price-col" aria-live="polite">${priceStr}</td>
-          <td><span class="tape-chg ${chgClass}">${chgStr}</span></td>
-          <td style="color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px;">${metricStr}</td>
-          <td>
-            ${sparklineSvg}
-            <button class="wl-btn wl-btn-alert" data-symbol="${item.symbol}" style="padding: 3px 10px; font-size: 11px; margin-left: 6px; background: rgba(232, 179, 78, 0.2); border-color: var(--accent); color: var(--accent);">Alert</button>
-          </td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  // Add sort handler to table headers
-  const sortableHeaders = document.querySelectorAll('.screener-table th.sortable');
-  let currentSortCol = 'price';
-  let currentSortDir = 'desc';
-
-  sortableHeaders.forEach((th) => {
-    th.addEventListener('click', () => {
-      const col = th.dataset.sort;
-      if (currentSortCol === col) {
-        currentSortDir = currentSortDir === 'desc' ? 'asc' : 'desc';
-      } else {
-        currentSortCol = col;
-        currentSortDir = 'desc';
-      }
-      sortScreenerItems(col, currentSortDir);
-      updateSortIndicators(col, currentSortDir);
-    });
-  });
-
-  // Initialize sort indicators
-  updateSortIndicators(currentSortCol, currentSortDir);
-
-  // Row click handlers
-  tbody.querySelectorAll('tr').forEach((row) => {
-    const activate = () => {
-      const sym = row.getAttribute('data-symbol');
-      if (sym) {
-        router.navigate(router.formatSymbolRoute(sym, currentAnalyzeTab || 'chart'));
-      }
-    };
-    row.addEventListener('click', activate);
-    row.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        activate();
-      }
-    });
-  });
-}
-
-// Helper function to update sort indicators
-function updateSortIndicators(col, dir) {
-  document.querySelectorAll('.screener-table th .sort-indicator').forEach(ind => ind.classList.remove('ascending', 'descending'));
-  const activeIndicator = document.querySelector(`.screener-table th[data-sort="${col}"] .sort-indicator`);
-  if (activeIndicator) {
-    activeIndicator.classList.add(dir === 'asc' ? 'ascending' : 'descending');
-  }
-}
-
-// Helper function to sort screener items
-function sortScreenerItems(col, dir) {
-  const tbody = document.getElementById('screener-table-body');
-  if (!tbody) return;
-  const rows = Array.from(tbody.querySelectorAll('tr'));
-  rows.sort((a, b) => {
-    const aVal = a.querySelector(`td:nth-child(${getColumnOffset(col)})`)?.textContent || '';
-    const bVal = b.querySelector(`td:nth-child(${getColumnOffset(col)})`)?.textContent || '';
-    if (dir === 'asc') return aVal.localeCompare(bVal);
-    return bVal.localeCompare(aVal);
-  });
-  tbody.innerHTML = rows.join('');
-}
-
-// Helper to get column index for sorting (1-indexed)
-function getColumnOffset(col) {
-  const map = { symbol: 1, name: 2, price: 3, change: 4 };
-  return map[col] || 3;
-}
-
 /* ========================================================
    DEEP RESEARCH LOADERS & SPECIALIZED RENDERERS
    ======================================================== */
@@ -4710,6 +5173,12 @@ async function loadStockDeepResearch(symbol, token, overview) {
     const data = await api.getDeepResearch(symbol);
     if (token !== currentLoadToken) return;
     currentDeepResearchData = data;
+    refreshResearchSummary();
+    if (!data) {
+      renderQuarterlyEarnings(null);
+      renderCorporateEvents(null);
+      return;
+    }
 
     // 0. Render Asset Identity Card ("What exactly am I looking at?")
     renderAssetProfileCard(data.profile, data);
@@ -4756,6 +5225,8 @@ async function loadStockDeepResearch(symbol, token, overview) {
   } catch (err) {
     if (token !== currentLoadToken) return;
     console.warn(`Deep research notice for ${symbol}:`, err);
+    renderQuarterlyEarnings(null);
+    renderCorporateEvents(null);
   }
 }
 
@@ -4769,6 +5240,8 @@ async function loadStockV4Intelligence(symbol, token) {
     const data = await api.getV4Intelligence(symbol);
     if (token !== currentLoadToken) return;
     currentV4Data = data;
+    if (!data) return;
+    refreshResearchSummary();
 
     // 1. Render What Changed (30-Day State Engine)
     renderWhatChanged(data.what_changed_30d);
@@ -4855,7 +5328,7 @@ function renderWhatChanged(data) {
 
     <div class="wc-kpi-card">
       <div class="wc-kpi-label">14-Day RSI Shift</div>
-      <div class="wc-kpi-delta" style="color: #38bdf8;">
+      <div class="wc-kpi-delta" style="color: var(--accent);">
         ${rsiDelta != null ? `${rsiDelta >= 0 ? '+' : ''}${rsiDelta}` : '—'}
       </div>
       <div class="wc-kpi-context">
@@ -5170,11 +5643,13 @@ function renderFilingDiff(data) {
 
 // 6. Render Macro -> Asset Relationship Explorer
 async function loadAndRenderMacroExplorer(symbol) {
+  const token = currentLoadToken;
   const container = document.getElementById('macro-explorer-grid');
   if (!container) return;
 
   try {
     const res = await api.getMacroExplorer(symbol);
+    if (token !== currentLoadToken || symbol !== currentSymbol) return;
     const factors = res.macro_factors || [];
     if (factors.length === 0) {
       container.innerHTML = `<div style="padding: 16px; color: var(--text-muted); font-size: 13px; text-align: center;"><div style="font-weight: 500; color: var(--text-dim); margin-bottom: 4px;">Macro relationship model unavailable</div><div style="font-size: 11px;">No correlation factors found for this asset basket.</div><div style="font-size: 10px; margin-top: 4px; color: var(--text-muted);">Last checked: ${new Date().toLocaleTimeString()}</div></div>`;
@@ -5248,25 +5723,32 @@ function renderAdvancedRatios(ratios, currency = 'INR') {
 }
 
 // Render 5-Quarter Earnings Progression (Tab 4)
+function researchJumpLinks(tabs) {
+  const labels = { earnings: 'Earnings', whatchanged: 'Delta', anomalies: 'Anomalies', lab: 'Scenarios' };
+  return tabs.map(tab => `<a href="#${router.formatWorkspaceRoute('research', currentSymbol, tab)}">${labels[tab]}</a>`).join('');
+}
+
 function renderQuarterlyEarnings(quarterly, currency = 'INR') {
   const container = document.getElementById('quarterly-earnings-container');
   if (!container) return;
 
   if (!quarterly || quarterly.length === 0) {
-    container.innerHTML = '<div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px;">Quarterly filing breakdowns apply exclusively to corporate equities.</div>';
+    container.innerHTML = `<div class="research-state"><p>No quarterly results for this symbol.</p>
+      <div class="research-jump-links">${researchJumpLinks(['whatchanged', 'anomalies', 'lab'])}</div></div>`;
     return;
   }
 
   container.innerHTML = `
+    ${isDemoMode() ? '<p class="research-state">Synthetic quarterly figures. Amounts are shown in fixture units.</p>' : ''}
     <table class="timeline-table">
       <thead>
         <tr>
-          <th>Reporting Quarter Period</th>
-          <th>Total Revenue</th>
-          <th>Operating Income (EBIT)</th>
-          <th>Operating Margin</th>
-          <th>Net Income</th>
-          <th>Net Profit Margin</th>
+          <th scope="col">Period</th>
+          <th scope="col">Revenue</th>
+          <th scope="col">Operating income</th>
+          <th scope="col">Operating margin</th>
+          <th scope="col">Net income</th>
+          <th scope="col">Net margin</th>
         </tr>
       </thead>
       <tbody>
@@ -5278,8 +5760,8 @@ function renderQuarterlyEarnings(quarterly, currency = 'INR') {
             <td>${q.revenue_str}</td>
             <td>${q.operating_income_str}</td>
             <td>${q.op_margin_pct != null ? `${q.op_margin_pct}%` : '—'}</td>
-            <td style="color: #ffffff; font-weight: 600;">${q.net_income_str}</td>
-            <td style="color: var(--accent-green); font-weight: 600;">${q.net_margin_pct != null ? `${q.net_margin_pct}%` : '—'}</td>
+            <td>${q.net_income_str}</td>
+            <td>${q.net_margin_pct != null ? `${q.net_margin_pct}%` : '—'}</td>
           </tr>
         `
           )
@@ -5305,7 +5787,7 @@ function renderCorporateEvents(corpEvents) {
 
   container.innerHTML = `
     <div style="display: flex; gap: 14px; margin-bottom: 12px; font-size: 12px; flex-wrap: wrap;">
-      ${upcomingEarnings ? `<span class="meta-badge" style="color: #38bdf8; border-color: #38bdf8;">Next Scheduled Earnings: ${upcomingEarnings}</span>` : ''}
+      ${upcomingEarnings ? `<span class="meta-badge" style="color: var(--accent); border-color: var(--accent);">Next Scheduled Earnings: ${upcomingEarnings}</span>` : ''}
       ${divCagr != null ? `<span class="meta-badge" style="color: #fbbf24; border-color: #fbbf24;">3Y Dividend CAGR: +${divCagr}%</span>` : ''}
     </div>
     <table class="timeline-table">
@@ -5323,9 +5805,9 @@ function renderCorporateEvents(corpEvents) {
           .map(
             (e) => `
           <tr>
-            <td style="font-family: var(--font-mono); color: #cbd5e1;">${e.date}</td>
-            <td><span class="meta-badge" style="color: ${e.color}; border-color: ${e.color};">${e.type}</span></td>
-            <td style="color: #ffffff; font-weight: 500;">${e.title}</td>
+            <td style="font-family: var(--font-mono);">${e.date}</td>
+            <td>${e.type}</td>
+            <td>${e.title}</td>
             <td style="color: var(--text-secondary); font-size: 12px;">${e.impact}</td>
           </tr>
         `
@@ -5383,28 +5865,36 @@ function renderHistoricalValuation(histVal, dd, currency = 'INR') {
 
   const pe = histVal || {};
   const currSym = currency === 'INR' ? '₹' : '$';
+  const rangePosition = Number.isFinite(pe.current_pe) && pe.pe_5y_high > pe.pe_5y_low
+    ? 100 * (pe.current_pe - pe.pe_5y_low) / (pe.pe_5y_high - pe.pe_5y_low)
+    : null;
+  const rangeLabel = rangePosition == null ? 'Position unavailable'
+    : rangePosition < 0 ? 'Below the range' : rangePosition > 100 ? 'Above the range'
+    : `${rangePosition.toFixed(1)}% of the way from the low to the high`;
 
   container.innerHTML = `
     <div class="dossier-card">
-      <div class="dossier-card-title">5-Year Historical P/E Envelope</div>
+      <div class="dossier-card-title">Five-year P/E ${pe.sample ? 'sample' : 'proxy'} range</div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
         <span style="color: var(--text-secondary); font-size: 12px;">Current Trailing P/E:</span>
         <strong style="color: #ffffff; font-family: var(--font-mono);">${pe.current_pe != null ? `${pe.current_pe}x` : '—'}</strong>
       </div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-        <span style="color: var(--text-secondary); font-size: 12px;">5Y Historical Median:</span>
+        <span style="color: var(--text-secondary); font-size: 12px;">Proxy median</span>
         <strong style="color: var(--accent); font-family: var(--font-mono);">${pe.pe_5y_median != null ? `${pe.pe_5y_median}x` : '—'}</strong>
       </div>
       <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
         <span style="color: var(--text-secondary); font-size: 12px;">5Y Envelope Range:</span>
         <strong style="color: #cbd5e1; font-family: var(--font-mono);">${pe.pe_5y_low || '—'}x – ${pe.pe_5y_high || '—'}x</strong>
       </div>
-      <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-        <span style="color: var(--text-secondary); font-size: 12px;">Current Cycle Percentile:</span>
-        <strong style="color: var(--gain); font-family: var(--font-mono);">${pe.pe_percentile_rank != null ? `${pe.pe_percentile_rank}%` : 'Cycle Mid'}</strong>
-      </div>
-      <div style="font-size: 11px; color: var(--accent); font-weight: 600; margin-top: 10px;">
-        ${pe.valuation_stance || 'Historical median multiple alignment.'}
+      <div class="valuation-range">
+        ${rangePosition == null ? rangeLabel : provenance(rangeLabel, {
+          kind: 'calculation', label: 'P/E range position',
+          details: `100 × (current P/E − low) ÷ (high − low). ${pe.sample
+            ? 'The bounds come from the MARA synthetic valuation fixture.'
+            : 'The proxy multiplies each historical close by current P/E divided by current price.'}`,
+        })}
+        ${rangePosition == null ? '' : `<meter min="0" max="100" value="${Math.max(0, Math.min(100, rangePosition))}" aria-label="Position within the P/E range"></meter>`}
       </div>
     </div>
 
@@ -5596,77 +6086,38 @@ function renderBenchmarkSkeleton(tableBody) {
     .map(
       (item) => `
       <tr class="benchmark-row skeleton-row" data-sym="${item.symbol}">
-        <td>
+        <td class="col-region">
           <div class="region-badge">
             <span class="region-tag ${item.tagClass}">${item.tag}</span>
             <span>${item.region}<small class="market-session-label">SYNCING...</small></span>
           </div>
         </td>
-        <td>
+        <td class="col-name">
           <strong style="color: var(--text); font-weight: 600;">${item.name}</strong>
         </td>
-        <td>
+        <td class="col-symbol">
           <span style="font-family: var(--font-mono); color: var(--accent); font-size: 11.5px; font-weight: 600;">${item.symbol}</span>
         </td>
-        <td class="text-right">
+        <td class="col-price text-right">
           <div class="benchmark-skeleton-pill"></div>
         </td>
-        <td class="text-right">
+        <td class="col-change text-right">
           <div class="benchmark-skeleton-pill short"></div>
         </td>
-        <td class="text-right">
+        <td class="col-pct text-right">
           <div class="benchmark-skeleton-pill short"></div>
         </td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
-        <td><div class="benchmark-skeleton-bar"></div></td>
-        <td class="text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-high text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-low text-right"><div class="benchmark-skeleton-pill short"></div></td>
+        <td class="col-range"><div class="benchmark-skeleton-bar"></div></td>
+        <td class="col-sparkline"><div class="benchmark-skeleton-bar"></div></td>
+        <td class="col-updated text-right"><div class="benchmark-skeleton-pill short"></div></td>
       </tr>
     `
     )
     .join('');
 }
 
-// Generate inline SVG sparkline for screener action column
-function generateInlineSparkline(item) {
-  if (!item || !item.sparkline_data || item.sparkline_data.length < 2) {
-    // Fallback: show a simple status dot instead of empty sparkline
-    const isUp = (item.change_pct || 0) >= 0;
-    const dotColor = isUp ? '#34d399' : '#f87171';
-    return `<svg width="24" height="6" viewBox="0 0 24 6" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align: middle; margin-right: 4px;">
-      <circle cx="12" cy="3" r="2" fill="${dotColor}"/>
-    </svg>`;
-  }
-
-  const data = item.sparkline_data;
-  const isPositive = item.change_pct >= 0;
-  const color = isPositive ? '#34d399' : '#f87171';
-
-  // Normalize data to 0-1 range
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min;
-  const normalized = range === 0 ? data.map(() => 0.5) : data.map(v => (v - min) / range);
-
-  // SVG dimensions
-  const width = 24;
-  const height = 6;
-  const margin = 0;
-
-  // Create path data
-  const pointCount = normalized.length;
-  const points = normalized.map((v, i) => {
-    const x = margin + (i / (pointCount - 1)) * (width - 2 * margin);
-    const y = margin + (1 - v) * (height - 2 * margin);
-    return `${x},${y}`;
-  }).join(' L ');
-
-  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none" xmlns="http://www.w3.org/2000/svg" style="vertical-align: middle; margin-right: 4px;">
-    <polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>`;
-}
-
-// Render Mini Sparkline for Benchmark Indices Table
 function renderMiniSparkline(container, data, isPositive) {
   if (!container || !data || data.length < 2) return;
 
@@ -5740,12 +6191,17 @@ function updateBenchmarkFooter(benchmarks, marketDataCache) {
   if (!liveCountEl || !lastRefreshEl || !feedStatusEl) return;
 
   const liveCount = benchmarks.filter(b => b.price != null && b.price > 0).length;
+  feedStatusEl.hidden = Boolean(marketDataCache?.demo_mode);
+  lastRefreshEl.hidden = Boolean(marketDataCache?.demo_mode);
+  liveCountEl.hidden = liveCount === benchmarks.length;
+  document.getElementById('benchmark-footer').hidden = feedStatusEl.hidden && liveCountEl.hidden;
   liveCountEl.textContent = `${liveCount} of ${benchmarks.length} with prices`;
 
-  const lastRefresh = marketDataCache?.retrieved_at
-    ? new Date(marketDataCache.retrieved_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-    : '—';
-  lastRefreshEl.textContent = `Snapshot ${lastRefresh}`;
+  const asOf = Date.parse(marketDataCache?.retrieved_at);
+  const ageMinutes = Math.max(0, Math.floor((Date.now() - asOf) / 60000));
+  lastRefreshEl.textContent = marketDataCache?.demo_mode ? 'Sample data'
+    : Number.isFinite(asOf) ? `Snapshot ${benchmarkTime.format(asOf)} IST · ${ageMinutes.toLocaleString()} min old`
+    : 'Snapshot time unavailable';
 
   // Feed status based on backend feed_health
   const feedHealthValues = Object.values(marketDataCache?.feed_health || {});
@@ -5799,16 +6255,16 @@ function wireBenchmarkToolbar() {
       const table = document.getElementById('markets-indices-table');
       if (!table) return;
 
-      const rows = Array.from(table.querySelectorAll('tbody tr.benchmark-row:not([style*="display: none"])'));
+      const rows = Array.from(table.querySelectorAll('tbody tr.benchmark-row:not([hidden])'));
       const headers = ['Region', 'Name', 'Symbol', 'Price', 'Change', 'Change %', 'High', 'Low', 'Sparkline', 'Updated'];
 
       const csvData = [headers.join(',')];
       rows.forEach(row => {
-        const cells = Array.from(row.querySelectorAll('td'));
+        const cells = Array.from(row.querySelectorAll('td:not(.col-range)'));
         const rowData = cells.map(cell => {
-          // Skip sparkline column (index 8) or get text content
+          // Day range is represented by the existing High and Low values.
           if (cell.classList.contains('col-sparkline')) return '';
-          return `"${cell.textContent.trim().replace(/"/g, '""')}"`;
+          return `"${(cell.dataset.sortValue || cell.textContent.trim()).replace(/"/g, '""')}"`;
         });
         csvData.push(rowData.join(','));
       });
@@ -5851,38 +6307,20 @@ function renderMarketStateBar(data) {
   //
   // NEVER infer LIVE from hero.source name or retrieval time alone.
   let feedStatus = 'OFFLINE';
-  let dotStatusClass = 'offline';
   const feedHealthValues = Object.values(data?.feed_health || {});
   const hasLiveFeed = feedHealthValues.some((v) => v === 'LIVE');
   const hasDelayedFeed = feedHealthValues.some((v) => v === 'DELAYED');
 
   if (!isFeedActive) {
     feedStatus = 'OFFLINE';
-    dotStatusClass = 'offline';
   } else if (isStale) {
     // Backend marked snapshot as stale — report CACHED even if source claims DELAYED
     feedStatus = 'CACHED';
-    dotStatusClass = 'stale';
   } else if (hasLiveFeed) {
     feedStatus = 'LIVE';
-    dotStatusClass = ''; // standard pulsing green dot
   } else if (hasDelayedFeed || isFeedActive) {
     // Any active feed without explicit LIVE confirmation is DELAYED (yfinance default)
     feedStatus = 'DELAYED';
-    dotStatusClass = 'delayed';
-  }
-
-  // Session Dot reflects FEED CONNECTIVITY only.
-  // Exchange open/closed hours are already shown in SESSION NAME and GLOBAL DESKS — do not duplicate here.
-  if (sessionDot) {
-    // Map feed status to session dot status classes
-    const sessionDotClass = {
-      'LIVE': 'live',
-      'DELAYED': 'delayed',
-      'CACHED': 'stale',
-      'OFFLINE': 'offline'
-    }[feedStatus] || 'closed';
-    sessionDot.className = `status-session-dot ${sessionDotClass}`;
   }
 
   if (sessionName) {
@@ -5892,32 +6330,36 @@ function renderMarketStateBar(data) {
     if (telemetry.nyseIsOpen) openExchanges.push('NYSE');
     if (telemetry.lseIsOpen) openExchanges.push('LSE');
     if (telemetry.tyoIsOpen) openExchanges.push('TYO');
+    if (sessionDot) sessionDot.className = `status-session-dot ${openExchanges.length ? 'market-open' : 'closed'}`;
 
     if (openExchanges.length > 0) {
-      sessionName.textContent = `GLOBAL MARKETS: ${openExchanges.join(', ')} OPEN`;
+      sessionName.textContent = `${openExchanges.join(', ')} open`;
     } else {
       // Check if any are in pre-market or after-hours
       const preMarket = [];
       if (telemetry.nse === 'PRE-MKT') preMarket.push('NSE');
       if (telemetry.nyse === 'PRE-MKT') preMarket.push('NYSE');
       if (preMarket.length > 0) {
-        sessionName.textContent = `PRE-MARKET: ${preMarket.join(', ')} ACTIVE`;
+        sessionName.textContent = `${preMarket.join(', ')} pre-market`;
       } else {
-        sessionName.textContent = 'GLOBAL MARKETS: CLOSED';
+        sessionName.textContent = 'Global markets closed';
       }
     }
   }
 
   // Update individual global desk statuses
-  if (nseStatus) nseStatus.textContent = telemetry.nse;
-  if (nyseStatus) nyseStatus.textContent = telemetry.nyse;
-  if (lseStatus) lseStatus.textContent = telemetry.lse;
-  if (tyoStatus) tyoStatus.textContent = telemetry.tyo;
+  const sessionLabel = (status) => ({ 'PRE-MKT': 'Pre-market', 'POST-MKT': 'After-hours' }[status]
+    || status[0] + status.slice(1).toLowerCase());
+  if (nseStatus) nseStatus.textContent = sessionLabel(telemetry.nse);
+  if (nyseStatus) nyseStatus.textContent = sessionLabel(telemetry.nyse);
+  if (lseStatus) lseStatus.textContent = sessionLabel(telemetry.lse);
+  if (tyoStatus) tyoStatus.textContent = sessionLabel(telemetry.tyo);
 
   if (feedDot && feedSource) {
+    feedSource.closest('.status-feed').hidden = Boolean(data?.demo_mode);
     const rawSrc = data?.hero?.source || (isFeedActive ? 'yfinance' : null);
-    const srcLabel = rawSrc ? rawSrc.toUpperCase() : 'DATA FEED';
-    feedSource.textContent = data?.demo_mode ? 'SYNTHETIC DATA' : `${srcLabel} · ${feedStatus}`;
+    const srcLabel = rawSrc || 'Data feed';
+    feedSource.textContent = data?.demo_mode ? 'Demo data' : `${srcLabel} · ${feedStatus.toLowerCase()}`;
     // Map feed status to feed dot classes
     const feedDotClass = {
       'LIVE': 'live',
@@ -5932,35 +6374,38 @@ function renderMarketStateBar(data) {
   const breadthVal = document.getElementById('mkt-breadth-val');
   if (breadthVal) {
     if (!isFeedActive) {
-      breadthVal.textContent = 'FEED OFFLINE';
+      breadthVal.textContent = 'Feed offline';
     } else if (isStale) {
-      breadthVal.textContent = 'STALE DATA';
+      breadthVal.textContent = 'Stale data';
     } else {
       // Calculate breadth from indices if available
       const advancing = indices.filter((i) => typeof i.change === 'number' && i.change > 0).length;
       const declining = indices.filter((i) => typeof i.change === 'number' && i.change < 0).length;
       const total = advancing + declining;
       if (total > 0) {
-        breadthVal.textContent = `${advancing} ↑ / ${declining} ↓`;
+        breadthVal.textContent = `${advancing} gaining, ${declining} declining`;
       } else {
-        breadthVal.textContent = '—';
+        breadthVal.textContent = 'No changes';
       }
     }
   }
 
-  if (lastUpdated) {
-    const timestamp = data?.last_successful_update || data?.last_updated || data?.hero?.retrieved_at;
+  if (lastUpdated && !data?.demo_mode) {
+    const timestamp = data?.last_successful_update || data?.last_updated || data?.hero?.retrieved_at || data?.retrieved_at;
     if (timestamp) {
       const d = new Date(timestamp);
       lastUpdated.textContent = isNaN(d.getTime())
         ? timestamp
         : d.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
     } else {
-      lastUpdated.textContent = isFeedActive ? 'CACHED SNAPSHOT' : 'AWAITING SYNC';
+      lastUpdated.textContent = isFeedActive ? 'Cached snapshot' : 'Awaiting data';
     }
     lastUpdated.title = data?.last_attempted_at
       ? `Last fetch attempt: ${new Date(data.last_attempted_at).toLocaleString()}`
       : 'No refresh attempt timestamp available';
+  } else if (lastUpdated) {
+    lastUpdated.textContent = '';
+    lastUpdated.removeAttribute('title');
   }
 
   // Sync button event
@@ -6043,255 +6488,24 @@ function renderMarketHoursTimelinePro() {
   const timeDisplay = document.getElementById('timeline-current-time');
   if (!container) return;
 
-  const now = new Date();
-  const markets = [
-    { id: 'nse', name: 'NSE India', tz: 'Asia/Kolkata', open: '09:15', close: '15:30', preOpen: '09:00', postClose: '16:00', flag: '🇮🇳', currency: '₹' },
-    { id: 'nyse', name: 'NYSE / NASDAQ', tz: 'America/New_York', open: '09:30', close: '16:00', preOpen: '04:00', postClose: '20:00', flag: '🇺🇸', currency: '$' },
-    { id: 'lse', name: 'London SE', tz: 'Europe/London', open: '08:00', close: '16:30', preOpen: '07:00', postClose: '17:00', flag: '🇬🇧', currency: '£' },
-    { id: 'tyo', name: 'Tokyo SE', tz: 'Asia/Tokyo', open: '09:00', close: '15:00', preOpen: '08:00', postClose: '15:30', flag: '🇯🇵', currency: '¥', lunch: { start: '11:30', end: '12:30' } },
-    { id: 'hkex', name: 'Hong Kong EX', tz: 'Asia/Hong_Kong', open: '09:30', close: '16:00', preOpen: '09:00', postClose: '16:30', flag: '🇭🇰', currency: 'HK$', lunch: { start: '12:00', end: '13:00' } },
-    { id: 'sse', name: 'Shanghai SE', tz: 'Asia/Shanghai', open: '09:30', close: '15:00', preOpen: '09:15', postClose: '15:30', flag: '🇨🇳', currency: '¥', lunch: { start: '11:30', end: '13:00' } },
-    { id: 'tsx', name: 'Toronto SE', tz: 'America/Toronto', open: '09:30', close: '16:00', preOpen: '07:00', postClose: '17:00', flag: '🇨🇦', currency: 'C$' },
-    { id: 'asx', name: 'Australian SE', tz: 'Australia/Sydney', open: '10:00', close: '16:00', preOpen: '07:00', postClose: '16:10', flag: '🇦🇺', currency: 'A$' },
-  ];
-
-  const isWeekend = now.getDay() === 0 || now.getDay() === 6;
-
-  // Update current UTC time display
-  if (timeDisplay) {
-    const utcTime = now.toISOString().slice(11, 19);
-    const timeValue = timeDisplay.querySelector('.timeline-time-value');
-    if (timeValue) timeValue.textContent = utcTime;
-  }
-
-  container.innerHTML = markets.map(market => {
-    // Get current time in market's timezone
-    let currentMinutes = 0;
-    let currentTimeStr = '--:--';
-    try {
-      const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: market.tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23',
-      }).formatToParts(now);
-      const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-      const hours = parseInt(values.hour, 10);
-      const minutes = parseInt(values.minute, 10);
-      const seconds = parseInt(values.second, 10);
-      currentMinutes = hours * 60 + minutes;
-      currentTimeStr = `${values.hour}:${values.minute}:${values.second}`;
-    } catch (e) {
-      console.warn(`Failed to parse time for ${market.tz}:`, e);
-      currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
-      currentTimeStr = now.toISOString().slice(11, 19);
-    }
-
-    // Parse trading hours
-    const [openH, openM] = (market.open || '09:00').split(':').map(Number);
-    const [closeH, closeM] = (market.close || '17:00').split(':').map(Number);
-    const [preOpenH, preOpenM] = (market.preOpen || '08:00').split(':').map(Number);
-    const [postCloseH, postCloseM] = (market.postClose || '18:00').split(':').map(Number);
-
-    const preOpenMinutes = preOpenH * 60 + preOpenM;
-    const openMinutes = openH * 60 + openM;
-    const closeMinutes = closeH * 60 + closeM;
-    const postCloseMinutes = postCloseH * 60 + postCloseM;
-
-    const totalDayMinutes = 24 * 60;
-
-    // Calculate session blocks for visual timeline
-    const sessions = [];
-    if (!isWeekend) {
-      // Pre-market
-      if (preOpenMinutes < openMinutes) {
-        sessions.push({
-          type: 'pre-market',
-          start: preOpenMinutes / totalDayMinutes * 100,
-          width: (openMinutes - preOpenMinutes) / totalDayMinutes * 100,
-          label: market.preOpen
-        });
-      }
-      // Regular session (with lunch break handling)
-      if (market.lunch) {
-        const [lunchStartH, lunchStartM] = (market.lunch.start || '12:00').split(':').map(Number);
-        const [lunchEndH, lunchEndM] = (market.lunch.end || '13:00').split(':').map(Number);
-        const lunchStartMin = lunchStartH * 60 + lunchStartM;
-        const lunchEndMin = lunchEndH * 60 + lunchEndM;
-
-        // Morning session
-        if (openMinutes < lunchStartMin) {
-          sessions.push({
-            type: 'regular',
-            start: openMinutes / totalDayMinutes * 100,
-            width: (lunchStartMin - openMinutes) / totalDayMinutes * 100,
-            label: market.open
-          });
-        }
-        // Lunch break
-        sessions.push({
-          type: 'lunch',
-          start: lunchStartMin / totalDayMinutes * 100,
-          width: (lunchEndMin - lunchStartMin) / totalDayMinutes * 100,
-          label: market.lunch.start
-        });
-        // Afternoon session
-        if (lunchEndMin < closeMinutes) {
-          sessions.push({
-            type: 'regular',
-            start: lunchEndMin / totalDayMinutes * 100,
-            width: (closeMinutes - lunchEndMin) / totalDayMinutes * 100,
-            label: market.lunch.end
-          });
-        }
-      } else {
-        // Continuous regular session
-        sessions.push({
-          type: 'regular',
-          start: openMinutes / totalDayMinutes * 100,
-          width: (closeMinutes - openMinutes) / totalDayMinutes * 100,
-          label: market.open
-        });
-      }
-      // After-hours
-      if (closeMinutes < postCloseMinutes) {
-        sessions.push({
-          type: 'after-hours',
-          start: closeMinutes / totalDayMinutes * 100,
-          width: (postCloseMinutes - closeMinutes) / totalDayMinutes * 100,
-          label: market.close
-        });
-      }
-      // Closed periods (before pre-market and after post-close)
-      if (preOpenMinutes > 0) {
-        sessions.unshift({ type: 'closed', start: 0, width: preOpenMinutes / totalDayMinutes * 100 });
-      }
-      if (postCloseMinutes < totalDayMinutes) {
-        sessions.push({ type: 'closed', start: postCloseMinutes / totalDayMinutes * 100, width: (totalDayMinutes - postCloseMinutes) / totalDayMinutes * 100 });
-      }
-    } else {
-      sessions.push({ type: 'closed', start: 0, width: 100 });
-    }
-
-    // Determine current session state
-    let sessionState = 'CLOSED';
-    let sessionClass = 'closed';
-    let nextEvent = '';
-    let showCurrentMarker = false;
-    let markerPosition = 0;
-
-    if (isWeekend) {
-      sessionState = 'WEEKEND';
-      sessionClass = 'weekend';
-      nextEvent = 'Opens Monday';
-    } else if (currentMinutes < preOpenMinutes) {
-      sessionState = 'PRE-MARKET SOON';
-      sessionClass = 'pre-soon';
-      nextEvent = `Pre-market opens at ${market.preOpen}`;
-    } else if (currentMinutes < openMinutes) {
-      sessionState = 'PRE-MARKET';
-      sessionClass = 'pre-market';
-      showCurrentMarker = true;
-      markerPosition = currentMinutes / totalDayMinutes * 100;
-      nextEvent = `Regular session at ${market.open}`;
-    } else if (market.lunch) {
-      const [lunchStartH, lunchStartM] = (market.lunch.start || '12:00').split(':').map(Number);
-      const [lunchEndH, lunchEndM] = (market.lunch.end || '13:00').split(':').map(Number);
-      const lunchStartMin = lunchStartH * 60 + lunchStartM;
-      const lunchEndMin = lunchEndH * 60 + lunchEndM;
-
-      if (currentMinutes >= lunchStartMin && currentMinutes < lunchEndMin) {
-        sessionState = 'LUNCH BREAK';
-        sessionClass = 'lunch';
-        showCurrentMarker = true;
-        markerPosition = currentMinutes / totalDayMinutes * 100;
-        nextEvent = `Resumes at ${market.lunch.end}`;
-      } else if (currentMinutes < closeMinutes) {
-        sessionState = 'OPEN';
-        sessionClass = 'open';
-        showCurrentMarker = true;
-        markerPosition = currentMinutes / totalDayMinutes * 100;
-        nextEvent = `Closes at ${market.close}`;
-      } else if (currentMinutes < postCloseMinutes) {
-        sessionState = 'AFTER-HOURS';
-        sessionClass = 'after-hours';
-        showCurrentMarker = true;
-        markerPosition = currentMinutes / totalDayMinutes * 100;
-        nextEvent = `After-hours ends at ${market.postClose}`;
-      } else {
-        sessionState = 'CLOSED';
-        sessionClass = 'closed';
-        nextEvent = `Opens tomorrow at ${market.preOpen}`;
-      }
-    } else {
-      if (currentMinutes < closeMinutes) {
-        sessionState = 'OPEN';
-        sessionClass = 'open';
-        showCurrentMarker = true;
-        markerPosition = currentMinutes / totalDayMinutes * 100;
-        nextEvent = `Closes at ${market.close}`;
-      } else if (currentMinutes < postCloseMinutes) {
-        sessionState = 'AFTER-HOURS';
-        sessionClass = 'after-hours';
-        showCurrentMarker = true;
-        markerPosition = currentMinutes / totalDayMinutes * 100;
-        nextEvent = `After-hours ends at ${market.postClose}`;
-      } else {
-        sessionState = 'CLOSED';
-        sessionClass = 'closed';
-        nextEvent = `Opens tomorrow at ${market.preOpen}`;
-      }
-    }
-
-    // Build session blocks HTML
-    const sessionBlocksHtml = sessions.map(s => {
-      if (s.width < 0.5) return '';
-      const label = s.label ? `<span>${s.label}</span>` : '';
-      return `<div class="timeline-session-block ${s.type}" style="left: ${s.start}%; width: ${s.width}%;" data-label="${s.label || ''}">${label}</div>`;
-    }).join('');
-
-    // Build session labels (key times)
-    const labelTimes = [];
-    if (!isWeekend) {
-      labelTimes.push({ time: preOpenMinutes, label: market.preOpen });
-      labelTimes.push({ time: openMinutes, label: market.open });
-      if (market.lunch) {
-        const [lsH, lsM] = (market.lunch.start || '12:00').split(':').map(Number);
-        const [leH, leM] = (market.lunch.end || '13:00').split(':').map(Number);
-        labelTimes.push({ time: lsH * 60 + lsM, label: market.lunch.start });
-        labelTimes.push({ time: leH * 60 + leM, label: market.lunch.end });
-      }
-      labelTimes.push({ time: closeMinutes, label: market.close });
-      labelTimes.push({ time: postCloseMinutes, label: market.postClose });
-    }
-    const labelsHtml = labelTimes.map(l => `<span style="left: ${l.time / totalDayMinutes * 100}%;">${l.label}</span>`).join('');
-
-    return `
-      <div class="timeline-exchange-card ${sessionClass}" data-market="${market.id}" role="listitem">
-        <div class="timeline-exchange-header">
-          <span class="timeline-flag">${market.flag}</span>
-          <div class="timeline-exchange-info">
-            <div class="timeline-exchange-name">${market.name}</div>
-            <div class="timeline-exchange-tz">${market.tz.replace(/_/g, ' ')}</div>
-          </div>
-          <span class="timeline-exchange-status ${sessionClass}">${sessionState}</span>
-        </div>
-        <div class="timeline-visual-track" role="img" aria-label="${market.name} trading sessions">
-          <div class="timeline-sessions">${sessionBlocksHtml}</div>
-          ${showCurrentMarker ? `
-            <div class="timeline-current-marker" style="left: ${markerPosition}%;" data-time="${currentTimeStr}" title="Current time: ${currentTimeStr} ${market.tz}"></div>
-          ` : ''}
-        </div>
-        <!-- Labels moved below progress bar to prevent text collision -->
-        <div class="timeline-session-labels-below">${labelsHtml}</div>
-        <div class="timeline-next-event">
-          <svg class="event-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span class="event-text">${nextEvent}</span>
-        </div>
+  const now = Date.now();
+  const { markets, nowPosition } = marketSessions(now);
+  const timeValue = timeDisplay?.querySelector('.timeline-time-value');
+  if (timeValue) timeValue.textContent = benchmarkTime.format(now);
+  container.style.setProperty('--now-position', `${nowPosition}%`);
+  container.innerHTML = markets.map(({ name, state, sessions }) => {
+    const ranges = sessions.map(({ open, close }) =>
+      `${benchmarkTime.format(open)}–${benchmarkTime.format(close)} IST`).join(', ');
+    const isOpen = state === 'Scheduled open' || state === 'Regular hours';
+    return `<div class="ist-session-row${isOpen ? ' is-open' : ''}" role="listitem">
+      <strong>${name}</strong>
+      <div class="ist-session-track" role="img" aria-label="${ranges || 'No regular session on this IST date'}" title="${ranges || 'No regular session on this IST date'}">
+        ${sessions.map(({ from, to }) => `<span style="left:${from}%;width:${to - from}%"></span>`).join('')}
       </div>
-    `;
+      <span class="ist-session-state">${state}</span>
+    </div>`;
   }).join('');
+
 }
 
 // Initialize market hours timeline updates (every 30 seconds for smooth current time marker)
@@ -6381,7 +6595,7 @@ async function exportMarketsPNG(data) {
     // Use html2canvas if available, otherwise fallback
     if (typeof html2canvas !== 'undefined') {
       const canvas = await html2canvas(marketsView, {
-        backgroundColor: getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#131722',
+        backgroundColor: getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#101114',
         scale: 2,
         logging: false,
         useCORS: true,
@@ -6411,7 +6625,7 @@ async function exportMarketsPNGCanvas(data) {
   canvas.height = height;
 
   // Background
-  const bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#131722';
+  const bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#101114';
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, width, height);
 
@@ -6752,7 +6966,8 @@ let marketWSConnected = false;
 let lastWSStatus = 'disconnected';
 
 async function initMarketWebSocket() {
-  if (marketWSConnected) return;
+  if (marketWSConnected || updatesPaused || isDemoMode()) return;
+  const run = ++marketStreamRun;
 
   try {
 
@@ -6786,6 +7001,7 @@ async function initMarketWebSocket() {
     };
 
     await marketWS.connect();
+    if (run !== marketStreamRun || updatesPaused) return;
 
     // Subscribe to all visible symbols
     const symbols = collectVisibleSymbols();
@@ -6900,34 +7116,47 @@ function handleLivePriceUpdate(symbol, data, timestamp) {
 }
 
 function updateBenchmarkRowLive(row, data, timestamp) {
-  const priceCell = row.querySelector('td:nth-child(4)');
-  const changeCell = row.querySelector('td:nth-child(5)');
-  const pctCell = row.querySelector('td:nth-child(6)');
-  const rangeCell = row.querySelector('td:nth-child(7)');
-
-  if (priceCell && data.price != null) {
-    const oldPrice = parseFloat(priceCell.textContent.replace(/[₹$,]/g, ''));
-    const newPrice = data.price;
-    priceCell.textContent = formatPrice(newPrice, row.getAttribute('data-sym'));
-
-    // Price flash animation
-    priceCell.classList.add(data.price >= (oldPrice || 0) ? 'price-flash-up' : 'price-flash-down');
-    setTimeout(() => priceCell.classList.remove('price-flash-up', 'price-flash-down'), 1000);
+  const currency = row.dataset.currency;
+  const quote = {};
+  for (const [column, key, movement, suffix] of [
+    ['price', 'price', false, ''],
+    ['change', 'change', true, ''],
+    ['pct', 'change_pct', true, '%'],
+  ]) {
+    const cell = row.querySelector(`.col-${column}`);
+    if (!cell) continue;
+    if (Number.isFinite(data[key])) {
+      const value = data[key];
+      cell.dataset.sortValue = String(value);
+      const text = movement ? quoteMovement(value, suffix) : quotePrice(value, currency);
+      const label = cell.querySelector('.provenance-value') || cell;
+      label.textContent = text;
+      const trigger = label.closest('.provenance-trigger');
+      if (trigger) {
+        const sourceTime = Date.parse(data.source_timestamp);
+        const details = [
+          data.source ? `Provider: ${data.source}.` : 'Market feed.',
+          Number.isFinite(sourceTime) ? `As of ${new Date(sourceTime).toISOString()}.` : '',
+        ].filter(Boolean).join(' ');
+        trigger.dataset.details = details;
+        trigger.setAttribute('aria-description', `${trigger.dataset.label} · Source data: ${details}`);
+      }
+      if (movement) {
+        cell.classList.toggle('gain', value > 0);
+        cell.classList.toggle('loss', value < 0);
+      }
+    }
+    quote[key] = cell.dataset.sortValue ? Number(cell.dataset.sortValue) : null;
   }
 
-  if (changeCell && data.change != null) {
-    const sign = data.change >= 0 ? '+' : '';
-    changeCell.textContent = `${sign}${data.change.toFixed(2)}`;
-    changeCell.className = `tape-chg ${data.change >= 0 ? 'chg-up' : 'chg-down'}`;
+  const ticker = document.querySelector(`.market-ticker-item[data-symbol="${CSS.escape(row.dataset.sym)}"]`);
+  if (ticker) updateTickerQuote(ticker, quote, currency);
+  const range = row.querySelector('.col-range');
+  if (range) {
+    const low = Number(row.querySelector('.col-low')?.dataset.sortValue);
+    const high = Number(row.querySelector('.col-high')?.dataset.sortValue);
+    range.innerHTML = benchmarkDayRange(quote.price, low, high, currency);
   }
-
-  if (pctCell && data.change_pct != null) {
-    const sign = data.change_pct >= 0 ? '+' : '';
-    pctCell.textContent = `${sign}${data.change_pct.toFixed(2)}%`;
-    pctCell.className = `tape-chg ${data.change_pct >= 0 ? 'chg-up' : 'chg-down'}`;
-  }
-
-  // Update staleness badge
   updateRowStalenessBadge(row, data.freshness || 'LIVE', timestamp);
 }
 
@@ -6969,44 +7198,19 @@ function updateMacroRowLive(row, data, timestamp) {
   }
 
   if (changeEl && data.change_pct != null) {
-    const sign = data.change_pct >= 0 ? '+' : '−';
-    changeEl.textContent = `${sign}${Math.abs(data.change_pct).toFixed(2)}%`;
-    changeEl.className = `tape-chg ${data.change_pct >= 0 ? 'chg-up' : 'chg-down'}`;
+    changeEl.textContent = quoteMovement(data.change_pct, '%');
+    changeEl.classList.toggle('chg-up', data.change_pct > 0);
+    changeEl.classList.toggle('chg-down', data.change_pct < 0);
   }
 
-  // Update freshness timestamp
-  if (freshnessEl && timestamp) {
-    const ageMs = Date.now() - new Date(timestamp).getTime();
-    const ageSec = Math.floor(ageMs / 1000);
-    const ageMin = Math.floor(ageSec / 60);
-
-    let freshnessText = 'Just now';
-    let freshnessClass = 'live';
-
-    // Check if data has explicit freshness state (e.g., WEEKEND)
-    if (data.freshness === 'WEEKEND') {
-      freshnessText = 'WEEKEND';
-      freshnessClass = 'weekend';
-    } else if (ageSec < 30) {
-      freshnessText = 'Just now';
-      freshnessClass = 'live';
-    } else if (ageMin < 1) {
-      freshnessText = `${ageSec}s ago`;
-      freshnessClass = 'live';
-    } else if (ageMin < 60) {
-      freshnessText = `${ageMin}m ago`;
-      freshnessClass = ageMin < 5 ? 'live' : 'delayed';
-    } else {
-      const ageHour = Math.floor(ageMin / 60);
-      freshnessText = `${ageHour}h ago`;
-      freshnessClass = 'delayed';
-    }
-
-    freshnessEl.textContent = freshnessText;
-    freshnessEl.className = `macro-asset-freshness ${freshnessClass}`;
+  const asOf = Date.parse(data.source_timestamp || timestamp);
+  if (freshnessEl && Number.isFinite(asOf)) {
+    freshnessEl.textContent = `${quoteTimestamp.format(asOf)} IST`;
+    freshnessEl.title = new Date(asOf).toISOString();
   }
-
-  updateRowStalenessBadge(row, data.freshness || 'LIVE', timestamp);
+  const name = row.querySelector('.macro-asset-name')?.textContent;
+  row.setAttribute('aria-label', [name, priceEl?.textContent, changeEl?.textContent, freshnessEl?.textContent]
+    .filter(Boolean).join(', '));
 }
 
 function updateRowStalenessBadge(row, freshness, timestamp) {
@@ -7099,7 +7303,7 @@ function getOrCreateLiveRegion() {
   return region;
 }
 
-function formatPrice(price, symbol) {
+function formatPrice(price, symbol, currency) {
   if (price == null) return '—';
   if (symbol?.includes('USDINR') || symbol?.endsWith('.NS') || symbol?.endsWith('.BO')) {
     return `₹${price.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -7107,7 +7311,7 @@ function formatPrice(price, symbol) {
   if (symbol?.includes('=X')) {
     return price.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   }
-  return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return quotePrice(price, getCurrencySymbol(symbol, currency));
 }
 
 async function loadAndRenderSectorsAndMarketMap(force = false) {
@@ -7157,7 +7361,6 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
           }, 3500);
         }
       }
-      renderMarketTicker(marketDataCache);
     } catch (e) {
       console.warn('Could not fetch market overview for indices table:', e);
       if (hasCachedIndices) {
@@ -7170,323 +7373,9 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
     renderMarketStateBar(marketDataCache);
   }
 
-  const benchmarkMeta = [
-    { name: 'NIFTY 50', symbol: '^NSEI', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
-    { name: 'SENSEX', symbol: '^BSESN', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
-    { name: 'BANK NIFTY', symbol: '^NSEBANK', region: 'India', regionCode: 'india', tag: 'IN', tagClass: 'tag-in', curr: '₹' },
-    { name: 'S&P 500', symbol: '^GSPC', region: 'Americas', regionCode: 'americas', tag: 'US', tagClass: 'tag-us', curr: '$' },
-    { name: 'NASDAQ Composite', symbol: '^IXIC', region: 'Americas', regionCode: 'americas', tag: 'US', tagClass: 'tag-us', curr: '$' },
-    { name: 'FTSE 100', symbol: '^FTSE', region: 'Europe', regionCode: 'europe', tag: 'UK', tagClass: 'tag-eu', curr: '£' },
-    { name: 'NIKKEI 225', symbol: '^N225', region: 'Asia-Pacific', regionCode: 'asia', tag: 'JP', tagClass: 'tag-ap', curr: '¥' },
-    { name: 'HANG SENG', symbol: '^HSI', region: 'Asia-Pacific', regionCode: 'asia', tag: 'HK', tagClass: 'tag-ap', curr: 'HK$' },
-    { name: 'SHANGHAI COMP', symbol: '^SSEC', region: 'Asia-Pacific', regionCode: 'asia', tag: 'CN', tagClass: 'tag-ap', curr: '¥' },
-    { name: 'DAX', symbol: '^GDAXI', region: 'Europe', regionCode: 'europe', tag: 'DE', tagClass: 'tag-eu', curr: '€' },
-    { name: 'CAC 40', symbol: '^FCHI', region: 'Europe', regionCode: 'europe', tag: 'FR', tagClass: 'tag-eu', curr: '€' },
-    { name: 'TSX COMPOSITE', symbol: '^GSPTSE', region: 'Americas', regionCode: 'americas', tag: 'CA', tagClass: 'tag-us', curr: 'C$' },
-    { name: 'ASX 200', symbol: '^AXJO', region: 'Asia-Pacific', regionCode: 'asia', tag: 'AU', tagClass: 'tag-ap', curr: 'A$' },
-  ];
 
-  // 1. Populate Global Benchmark Indices Table - Professional Version
-  const hasAnyValidPrice = (marketDataCache?.macro?.Indices || []).some((i) => typeof i.price === 'number' && i.price > 0);
-  const isSlowFetch = lastMarketOverviewFetchDuration > 1000;
-  const shouldShowSkeleton = !marketDataCache && !hasAnyValidPrice && !force && isSlowFetch;
 
-  const sessionTelemetry = getMarketSessionTelemetry();
-  const sessionByRegion = {
-    india: sessionTelemetry.nse,
-    americas: sessionTelemetry.nyse,
-    europe: sessionTelemetry.lse,
-    asia: sessionTelemetry.tyo,
-  };
-
-  const isValidPrice = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
-  const isValidNum = (v) => typeof v === 'number' && Number.isFinite(v);
-
-  // Always render benchmark table if tableBody exists
-  if (tableBody) {
-    const liveIndices = (marketDataCache?.macro?.Indices || []);
-    const lookup = new Map(liveIndices.map((i) => [i.symbol, i]));
-
-    if (shouldShowSkeleton) {
-      renderBenchmarkSkeleton(tableBody);
-    } else {
-
-    const processedBenchmarks = benchmarkMeta.map((m) => {
-      const live = lookup.get(m.symbol);
-      let rawPrice = null;
-      let rawChg = null;
-      let rawPct = null;
-      let rawHigh = null;
-      let rawLow = null;
-      let source = m.symbol === '^NSEI' ? (marketDataCache?.hero?.source || 'NSE Direct') : 'yfinance';
-      let sourceTimestamp = null;
-      let isStale = Boolean(marketDataCache?.is_stale);
-      let marketClosed = false;
-
-      if (live) {
-        if (isValidPrice(live.price)) rawPrice = live.price;
-        if (isValidNum(live.change)) rawChg = live.change;
-        if (isValidNum(live.change_pct)) rawPct = live.change_pct;
-        if (isValidPrice(live.high)) rawHigh = live.high;
-        if (isValidPrice(live.low)) rawLow = live.low;
-        if (live.source) source = live.source;
-        if (live.source_timestamp) sourceTimestamp = live.source_timestamp;
-        if (live.is_stale) isStale = true;
-      } else if (m.symbol === '^NSEI' && marketDataCache?.hero) {
-        const h = marketDataCache.hero;
-        if (isValidPrice(h.price)) rawPrice = h.price;
-        if (isValidNum(h.change)) rawChg = h.change;
-        if (isValidNum(h.change_pct)) rawPct = h.change_pct;
-        if (isValidPrice(h.high)) rawHigh = h.high;
-        if (isValidPrice(h.low)) rawLow = h.low;
-        if (h.source) source = h.source;
-        if (h.retrieved_at) sourceTimestamp = h.retrieved_at;
-        if (h.is_stale) isStale = true;
-      } else if (!live && (sessionByRegion[m.regionCode] || '').includes('CLOSED')) {
-        // For indices in closed sessions, show "Market Closed" instead of dashes
-        marketClosed = true;
-      }
-
-      return {
-        ...m,
-        price: rawPrice,
-        change: rawChg,
-        change_pct: rawPct,
-        high: rawHigh,
-        low: rawLow,
-        source,
-        source_timestamp: sourceTimestamp,
-        is_stale: isStale,
-        session_status: sessionByRegion[m.regionCode] || 'UNAVAILABLE',
-        market_closed: marketClosed,
-        // Pass feed_health so downstream rendering knows if Indices feed is offline
-        indices_feed_health: marketDataCache?.feed_health?.Indices || null,
-      };
-    });
-
-    tableBody.innerHTML = processedBenchmarks
-      .map((m, idx) => {
-        const isIndia = m.curr === '₹' || m.regionCode === 'india';
-        const hasValidPrice = m.price != null;
-        // Show "Market Closed" for indices in closed session with no price data
-        const isMarketClosed = m.market_closed || (m.symbol.startsWith('^') && !hasValidPrice && (sessionByRegion[m.regionCode] || '').includes('CLOSED'));
-        // If feed_health is explicitly OFFLINE, show dashes instead of "Market Closed"
-        // to distinguish "no data / feed offline" from "market closed but price known"
-        const isFeedOffline = m.indices_feed_health === 'OFFLINE';
-        const priceDisplay = isFeedOffline
-          ? '—'
-          : isMarketClosed
-          ? 'Market Closed'
-          : hasValidPrice
-          ? `${m.curr}${m.price.toLocaleString(isIndia ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-          : '—';
-        const hasChange = m.change_pct != null;
-        const isUp = hasChange && m.change_pct > 0.0001;
-        const isDown = hasChange && m.change_pct < -0.0001;
-        const sign = isUp ? '+' : isDown ? '−' : '';
-        const chgDisplay = isFeedOffline ? '—' : (isMarketClosed ? '—' : (m.change != null ? `${sign}${Math.abs(m.change).toFixed(2)}` : '—'));
-        const pctDisplay = isFeedOffline ? '—' : (isMarketClosed ? '—' : (hasChange ? `${sign}${Math.abs(m.change_pct).toFixed(2)}%` : '—'));
-        const chgClass = isFeedOffline ? '' : (isMarketClosed ? '' : (!hasChange ? '' : isUp ? 'gain' : isDown ? 'loss' : ''));
-        const pctClass = isFeedOffline ? '' : (isMarketClosed ? '' : (!hasChange ? '' : isUp ? 'gain' : isDown ? 'loss' : ''));
-
-        // Region badge
-        const regionTagClass = {
-          'india': 'india',
-          'americas': 'americas',
-          'europe': 'europe',
-          'asia': 'asia',
-          'asia-pacific': 'asia'
-        }[m.regionCode] || 'india';
-
-        // Updated timestamp
-        const updatedDisplay = m.source_timestamp
-          ? new Date(m.source_timestamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
-          : (m.is_stale ? 'Stale' : (isMarketClosed ? 'Offline' : '—'));
-
-        // High/Low display
-        const highDisplay = isFeedOffline ? '—' : (isMarketClosed ? '—' : (m.high != null
-          ? `${m.curr}${m.high.toLocaleString(isIndia ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-          : '—'));
-        const lowDisplay = isFeedOffline ? '—' : (isMarketClosed ? '—' : (m.low != null
-          ? `${m.curr}${m.low.toLocaleString(isIndia ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-          : '—'));
-
-        // Sparkline data attribute for canvas rendering
-        const sparklineDataAttr = m.sparkline_data
-          ? `data-sparkline="${JSON.stringify(m.sparkline_data).replace(/"/g, '"')}"`
-          : '';
-
-        const isDefaultActive = idx === 0;
-
-        const changeDirection = isMarketClosed ? '' : (!hasChange ? '' : isUp ? ' up' : isDown ? ' down' : '');
-        const ariaChangeText = isMarketClosed ? 'market closed' : (hasChange ? `${pctDisplay.replace('+', 'up ').replace('−', 'down ')}` : 'no change data');
-
-        return `
-          <tr class="benchmark-row ${isDefaultActive ? 'active-row' : ''}${isMarketClosed ? ' market-closed' : ''}"
-              data-region="${m.regionCode}"
-              data-sym="${m.symbol}"
-              tabindex="0"
-              role="row"
-              aria-label="${m.name} (${m.symbol}) ${m.region}: ${priceDisplay}, change${changeDirection} ${ariaChangeText}">
-            <td class="col-region">
-              <span class="region-badge ${regionTagClass}">${m.tag}</span>
-            </td>
-            <td class="col-name"${isMarketClosed ? ' style="color: var(--text-muted);"' : ''}>${m.name}</td>
-            <td class="col-symbol"${isMarketClosed ? ' style="color: var(--text-muted);"' : ''}>${m.symbol}</td>
-            <td class="col-price text-right${hasValidPrice && !m.is_stale && !isMarketClosed ? ' price-flash' : ''}" data-prev-price="${m.prev_price || ''}" aria-live="polite">
-              ${priceDisplay}
-            </td>
-            <td class="col-change text-right ${chgClass}">${chgDisplay}</td>
-            <td class="col-pct text-right ${pctClass}">${pctDisplay}</td>
-            <td class="col-high text-right">${highDisplay}</td>
-            <td class="col-low text-right">${lowDisplay}</td>
-            <td class="col-sparkline">
-              <div class="sparkline-mini" ${sparklineDataAttr} data-symbol="${m.symbol}" aria-hidden="true"></div>
-            </td>
-            <td class="col-updated text-right">${updatedDisplay}</td>
-          </tr>
-        `;
-      })
-      .join('');
-
-    // Render sparklines for rows with data
-    processedBenchmarks.forEach((m, idx) => {
-      if (m.sparkline_data && m.sparkline_data.length > 1) {
-        const row = tableBody.querySelector(`tr[data-sym="${m.symbol}"]`);
-        if (row) {
-          const canvasContainer = row.querySelector('.sparkline-mini');
-          if (canvasContainer) {
-            renderMiniSparkline(canvasContainer, m.sparkline_data, m.change_pct > 0);
-          }
-        }
-      }
-    });
-
-    // Default Context Inspector state on Markets load (NIFTY 50)
-    if (processedBenchmarks.length > 0 && currentActiveWorkspace === 'markets') {
-      renderMarketInspector('index', processedBenchmarks[0]);
-    }
-
-    // Update footer
-    updateBenchmarkFooter(processedBenchmarks, marketDataCache);
-
-    // Wire Row Interactions:
-    // Single Click: Inspect security context
-    // Double Click: Open chart analysis workstation
-    // Keyboard Enter / Space: Open chart analysis workstation
-    // Arrow keys: Navigate between rows (roving tabindex)
-    const benchmarkRows = Array.from(tableBody.querySelectorAll('.benchmark-row'));
-    benchmarkRows.forEach((row, idx) => {
-      const sym = row.getAttribute('data-sym');
-      const found = processedBenchmarks.find((b) => b.symbol === sym);
-
-      // All benchmark rows are focusable (tabindex="0") for accessibility
-      row.setAttribute('tabindex', '0');
-      row.setAttribute('role', 'row');
-
-      const activateRow = () => {
-        benchmarkRows.forEach((r) => {
-          r.classList.remove('active-row');
-        });
-        row.classList.add('active-row');
-        row.focus({ preventScroll: true });
-        if (found) {
-          renderMarketInspector('index', found);
-        }
-      };
-
-      row.addEventListener('click', activateRow);
-
-      row.addEventListener('dblclick', () => {
-        if (sym) {
-          router.navigate(router.formatSymbolRoute(sym, 'chart'));
-        }
-      });
-
-      row.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          activateRow();
-          if (sym) {
-            router.navigate(router.formatSymbolRoute(sym, 'chart'));
-          }
-        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          const currentIdx = benchmarkRows.indexOf(row);
-          const nextIdx = e.key === 'ArrowDown'
-            ? Math.min(currentIdx + 1, benchmarkRows.length - 1)
-            : Math.max(currentIdx - 1, 0);
-          benchmarkRows[nextIdx].focus({ preventScroll: true });
-          activateRow.call(benchmarkRows[nextIdx]);
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          benchmarkRows[0].focus({ preventScroll: true });
-          activateRow.call(benchmarkRows[0]);
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          benchmarkRows[benchmarkRows.length - 1].focus({ preventScroll: true });
-          activateRow.call(benchmarkRows[benchmarkRows.length - 1]);
-        }
-      });
-    });
-    // Wire Filter Buttons
-    const filterBtns = document.querySelectorAll('#markets-indices-filter .benchmark-filter-btn');
-    const filterBtnsArray = Array.from(filterBtns);
-
-    filterBtnsArray.forEach((btn, idx) => {
-      btn.addEventListener('click', async () => {
-        activateFilterBtn(btn);
-      });
-
-      // Keyboard navigation for tabs (ARIA best practice)
-      btn.addEventListener('keydown', (e) => {
-        let targetIdx = idx;
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          targetIdx = (idx + 1) % filterBtnsArray.length;
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          targetIdx = (idx - 1 + filterBtnsArray.length) % filterBtnsArray.length;
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          targetIdx = 0;
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          targetIdx = filterBtnsArray.length - 1;
-        } else {
-          return;
-        }
-        filterBtnsArray[targetIdx].focus({ preventScroll: true });
-        activateFilterBtn(filterBtnsArray[targetIdx]);
-      });
-    });
-
-    function activateFilterBtn(btn) {
-      filterBtnsArray.forEach((b) => {
-        b.classList.remove('active');
-        b.setAttribute('aria-selected', 'false');
-        b.setAttribute('tabindex', '-1');
-      });
-      btn.classList.add('active');
-      btn.setAttribute('aria-selected', 'true');
-      btn.setAttribute('tabindex', '0');
-      const region = btn.getAttribute('data-region');
-      tableBody.querySelectorAll('.benchmark-row').forEach((row) => {
-        if (region === 'all' || row.getAttribute('data-region') === region) {
-          row.style.display = '';
-        } else {
-          row.style.display = 'none';
-        }
-      });
-      // Update WebSocket subscriptions for visible symbols
-      refreshWSSubscriptions();
-    }
-
-    // Wire Toolbar Buttons
-    wireBenchmarkToolbar();
-
-  } // Close else block
-} // Close if (tableBody)
+  renderMarketTicker(marketDataCache);
 
   // 2. Render Sector Constituents Detail Function
   function renderSelectedSectorDetail(sector) {
@@ -7497,10 +7386,12 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
     if (!titleEl || !bodyEl || !sector) return;
 
     titleEl.textContent = `${sector.display_name} Constituents`;
+    const symbols = [...(sector.constituents || []), ...(sector.us_constituents || [])];
+    const hasWeights = symbols.some(symbol => Number.isFinite(sector.weights?.[symbol]));
+    const weightCell = symbol => hasWeights ? `<td class="constituent-weight text-right">${Number.isFinite(sector.weights?.[symbol]) ? sector.weights[symbol].toFixed(2) + '%' : ''}</td>` : '';
     const proxyStr = [sector.indian_proxy, sector.benchmark_etf].filter(Boolean).join(' · ');
     metaEl.innerHTML = `
       ${proxyStr ? `Benchmark: <span style="font-family: var(--font-mono); color: var(--accent-primary);">${proxyStr}</span> · ` : ''}
-      Sector Anchor: <span style="font-family: var(--font-mono); color: var(--gain); font-weight: 600;">${sector.leading_asset || '—'}</span> ·
       ${sector.constituents?.length || 0} Tracked Equities
     `;
 
@@ -7511,8 +7402,7 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
             <th style="width: 140px;">Symbol</th>
             <th>Constituent Role</th>
             <th style="width: 160px;">Benchmark Proxy</th>
-            <th style="width: 90px;">Weight</th>
-            <th class="text-right" style="width: 130px;">Status</th>
+            ${hasWeights ? '<th class="text-right">Weight</th>' : ''}
             <th class="text-right" style="width: 100px;">Action</th>
           </tr>
         </thead>
@@ -7525,7 +7415,6 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
               const isLeader = sym === sector.leading_asset;
               const isCurrent = sym === currentSymbol;
               const roleName = idx === 0 ? 'Primary Sector Anchor' : idx < 3 ? 'Core Component Leader' : 'Constituent Peer';
-              const weight = sector.weights?.[sym] ? `${sector.weights[sym].toFixed(2)}%` : '—';
 
               return `
                 <tr class="constituent-row" data-sym="${sym}">
@@ -7542,14 +7431,9 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
                   <td class="constituent-proxy">
                     ${proxyStr || 'Sector Cohort'}
                   </td>
-                  <td class="constituent-weight text-right">
-                    ${weight}
-                  </td>
+                  ${weightCell(sym)}
                   <td class="text-right">
-                    <span class="constituent-status">Tracked</span>
-                  </td>
-                  <td class="text-right">
-                    <button class="ghost-btn constituent-action-btn sector-analyze-btn" data-sym="${sym}" title="Analyze ${sym}">Analyze ↗</button>
+                    <button class="ghost-btn constituent-action-btn sector-analyze-btn" data-sym="${sym}" aria-label="Analyze ${sym}">Analyze ↗</button>
                   </td>
                 </tr>
               `;
@@ -7569,14 +7453,9 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
               <td class="constituent-proxy">
                 ${sector.us_benchmark || sector.benchmark_etf || 'US Cohort'}
               </td>
-              <td class="constituent-weight text-right">
-                —
-              </td>
+              ${weightCell(sym)}
               <td class="text-right">
-                <span class="constituent-status">Tracked</span>
-              </td>
-              <td class="text-right">
-                <button class="ghost-btn constituent-action-btn sector-analyze-btn" data-sym="${sym}" title="Analyze ${sym}">Analyze ↗</button>
+                <button class="ghost-btn constituent-action-btn sector-analyze-btn" data-sym="${sym}" aria-label="Analyze ${sym}">Analyze ↗</button>
               </td>
             </tr>
           `).join('')}
@@ -7615,28 +7494,24 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
       row.addEventListener('click', () => activateConstituentRow(row));
 
       row.addEventListener('keydown', (e) => {
-        const currentIdx = constituentRows.indexOf(row);
+        if (e.target !== row) return;
+        const visibleRows = constituentRows.filter(item => !item.hidden);
+        const currentIdx = visibleRows.indexOf(row);
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           activateConstituentRow(row);
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          const nextIdx = Math.min(currentIdx + 1, constituentRows.length - 1);
-          constituentRows[nextIdx].focus({ preventScroll: true });
-          activateConstituentRow(constituentRows[nextIdx]);
+          activateConstituentRow(visibleRows[Math.min(currentIdx + 1, visibleRows.length - 1)]);
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          const prevIdx = Math.max(currentIdx - 1, 0);
-          constituentRows[prevIdx].focus({ preventScroll: true });
-          activateConstituentRow(constituentRows[prevIdx]);
+          activateConstituentRow(visibleRows[Math.max(currentIdx - 1, 0)]);
         } else if (e.key === 'Home') {
           e.preventDefault();
-          constituentRows[0].focus({ preventScroll: true });
-          activateConstituentRow(constituentRows[0]);
+          activateConstituentRow(visibleRows[0]);
         } else if (e.key === 'End') {
           e.preventDefault();
-          constituentRows[constituentRows.length - 1].focus({ preventScroll: true });
-          activateConstituentRow(constituentRows[constituentRows.length - 1]);
+          activateConstituentRow(visibleRows.at(-1));
         }
       });
     });
@@ -7652,14 +7527,18 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
 
     // Wire Search Input Filter
     if (searchInput) {
-      searchInput.value = '';
+      const status = document.getElementById('sector-filter-status');
       searchInput.oninput = () => {
-        const q = (searchInput.value || '').trim().toUpperCase();
-        bodyEl.querySelectorAll('.constituent-row').forEach((row) => {
-          const sym = row.getAttribute('data-sym') || '';
-          row.style.display = sym.toUpperCase().includes(q) ? '' : 'none';
-        });
+        const q = searchInput.value.trim().toUpperCase();
+        for (const row of constituentRows) row.hidden = !row.dataset.sym.includes(q);
+        const visibleRows = constituentRows.filter(row => !row.hidden);
+        const activeRow = visibleRows.find(row => row.classList.contains('active-row')) || visibleRows[0];
+        for (const row of constituentRows) row.tabIndex = row === activeRow ? 0 : -1;
+        status.textContent = !q ? '' : visibleRows.length
+          ? `${visibleRows.length} of ${constituentRows.length} constituents`
+          : 'No matching symbols. Clear the filter to see all constituents.';
       };
+      searchInput.oninput();
     }
   }
 
@@ -7674,7 +7553,8 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
         cachedSectorData = data.sectors || [];
         lastSectorIntelligenceFetchTime = now;
       }
-      let sectorData = cachedSectorData || [];
+      const sectorData = (cachedSectorData || []).filter(sector =>
+        sector.constituents?.length || sector.us_constituents?.length);
 
       // Handle fallback/error response from backend
       if (sectorData.length === 0 && (cachedSectorData?.fallback || cachedSectorData?.error)) {
@@ -7687,9 +7567,7 @@ async function loadAndRenderSectorsAndMarketMap(force = false) {
         return;
       }
 
-      if (!currentSelectedSector && sectorData.length > 0) {
-        currentSelectedSector = sectorData[0];
-      }
+      currentSelectedSector = sectorData.find(sector => sector.sector === currentSelectedSector?.sector) || sectorData[0];
 
       if (sectorData.length === 0) {
         // Empty state
@@ -7794,6 +7672,7 @@ function renderSectorMatrix(sectorData, onSelect) {
     const hasConstituentPerf = s.constituent_performance && s.constituent_performance.length > 0;
     const sparklineId = `sparkline-${s.sector.replace(/\s+/g, '-')}`;
     const perfClass = performanceClass(perf);
+    const tint = Math.min(Math.abs(perf) / 1.5, 1) * 16;
     const sign = perf >= 0 ? '+' : '';
     const perfDirection = perf > 0 ? ' up' : perf < 0 ? ' down' : ' unchanged';
     // Redundant directional glyph: performance must not be communicated by color alone (WCAG 1.4.1).
@@ -7808,6 +7687,7 @@ function renderSectorMatrix(sectorData, onSelect) {
     return `
       ${rowStart}
       <div class="sector-tile hm-tile ${perfClass}"
+           style="--sector-color: var(--${perf >= 0 ? 'up' : 'down'}); --sector-tint: ${tint}%"
            data-sector="${s.sector}"
            tabindex="0"
            role="gridcell"
@@ -8015,8 +7895,17 @@ function drawSparkline(canvas, candles) {
   const firstClose = closes[0];
   const lastClose = closes[closes.length - 1];
   const isUp = lastClose >= firstClose;
-  const lineColor = isUp ? '#22ab94' : '#f23645';
-  const fillColor = isUp ? 'rgba(34, 171, 148, 0.12)' : 'rgba(242, 54, 69, 0.12)';
+  const lineColor = isUp ? '#10b981' : '#ef4444';
+
+  // Smooth linear gradient fill
+  const gradient = ctx.createLinearGradient(0, padding, 0, height - padding);
+  if (isUp) {
+    gradient.addColorStop(0, 'rgba(16, 185, 129, 0.28)');
+    gradient.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+  } else {
+    gradient.addColorStop(0, 'rgba(239, 68, 68, 0.28)');
+    gradient.addColorStop(1, 'rgba(239, 68, 68, 0.0)');
+  }
 
   // Clear canvas
   ctx.clearRect(0, 0, width, height);
@@ -8028,19 +7917,15 @@ function drawSparkline(canvas, candles) {
   closes.forEach((close, i) => {
     const x = padding + (i / (closes.length - 1)) * plotWidth;
     const y = height - padding - ((close - minPrice) / priceRange) * plotHeight;
-    if (i === 0) {
-      ctx.lineTo(x, y);
-    } else {
-      ctx.lineTo(x, y);
-    }
+    ctx.lineTo(x, y);
   });
 
   ctx.lineTo(padding + plotWidth, height - padding);
   ctx.closePath();
-  ctx.fillStyle = fillColor;
+  ctx.fillStyle = gradient;
   ctx.fill();
 
-  // Draw line
+  // Draw crisp line
   ctx.beginPath();
   closes.forEach((close, i) => {
     const x = padding + (i / (closes.length - 1)) * plotWidth;
@@ -8052,7 +7937,7 @@ function drawSparkline(canvas, candles) {
     }
   });
   ctx.strokeStyle = lineColor;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.75;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -8064,7 +7949,7 @@ function drawSparkline(canvas, candles) {
   ctx.arc(lastX, lastY, 3, 0, Math.PI * 2);
   ctx.fillStyle = lineColor;
   ctx.fill();
-  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#131722';
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#101114';
   ctx.lineWidth = 2;
   ctx.stroke();
 }
@@ -8092,60 +7977,40 @@ function renderMacroRadarPanels() {
       return;
     }
     container.innerHTML = items
-      .map((it) => {
-        const isUp = (it.change || 0) >= 0;
-        const sign = isUp ? '+' : '−';
-        const chgClass = isUp ? 'chg-up' : 'chg-down';
-        const chgPct = it.change_pct != null ? `${sign}${Math.abs(it.change_pct).toFixed(2)}%` : '—';
+      .map((it, index) => {
+        const chgClass = it.change_pct > 0 ? 'chg-up' : it.change_pct < 0 ? 'chg-down' : '';
+        const chgPct = quoteMovement(it.change_pct, '%');
         const priceFmt = formatMacroPrice(it.price, it.symbol);
 
-        // Calculate relative time
-        let freshnessClass = 'offline';
-        let freshnessText = 'Offline';
-        const timestamp = it.retrieved_at || it.timestamp || it.source_timestamp;
-        if (timestamp) {
-          const ageMs = Date.now() - new Date(timestamp).getTime();
-          const ageSec = Math.floor(ageMs / 1000);
-          const ageMin = Math.floor(ageSec / 60);
-          const ageHour = Math.floor(ageMin / 60);
+        const timestamp = it.source_timestamp || it.timestamp || it.retrieved_at
+          || (marketDataCache.demo_mode ? marketDataCache.retrieved_at : null);
+        const asOf = Date.parse(timestamp);
+        const freshnessText = Number.isFinite(asOf)
+          ? `${quoteTimestamp.format(asOf)} IST`
+          : 'Time unavailable';
 
-          if (ageSec < 30) {
-            freshnessText = 'Just now';
-            freshnessClass = 'live';
-          } else if (ageMin < 1) {
-            freshnessText = `${ageSec}s ago`;
-            freshnessClass = 'live';
-          } else if (ageMin < 60) {
-            freshnessText = `${ageMin}m ago`;
-            freshnessClass = ageMin < 5 ? 'live' : 'delayed';
-          } else if (ageHour < 24) {
-            freshnessText = `${ageHour}h ago`;
-            freshnessClass = 'delayed';
-          } else {
-            const ageDays = Math.floor(ageHour / 24);
-            freshnessText = `${ageDays}d ago`;
-            freshnessClass = 'stale';
-          }
-        } else if (it.freshness) {
-          freshnessText = it.freshness;
-          freshnessClass = it.freshness === 'LIVE' ? 'live' :
-                           it.freshness === 'DELAYED' ? 'delayed' :
-                           it.freshness === 'STALE' ? 'stale' :
-                           it.freshness === 'WEEKEND' ? 'weekend' : 'offline';
-        }
+        const name = escapeHtml(it.name || it.symbol);
+        const symbol = escapeHtml(it.symbol);
+        const sourceTime = escapeHtml(timestamp || 'Timestamp unavailable');
+        const chart = index === 0 ? sparklineSvg(it.sparkline_data, true) : '';
+        const range = Number.isFinite(it.low) && Number.isFinite(it.high)
+          ? `<span>Low <strong>${formatMacroPrice(it.low, it.symbol)}</strong></span>
+             <span>High <strong>${formatMacroPrice(it.high, it.symbol)}</strong></span>`
+          : '<span>Price series unavailable</span>';
 
         return `
-          <div class="macro-asset-row" data-sym="${it.symbol}" data-category="${category}" tabindex="-1" role="button" aria-label="${it.name || it.symbol}, ${priceFmt}, change ${chgPct}, ${freshnessText}">
-            <div class="macro-asset-ident">
-              <span class="macro-asset-name">${it.name || it.symbol}</span>
-              <span class="macro-asset-sym" title="${timestamp || 'Timestamp unavailable'}">${it.symbol}</span>
-            </div>
-            <div class="macro-asset-values">
+          <button type="button" class="macro-asset-row${index === 0 ? ' macro-asset-lead' : ''}" data-sym="${symbol}" data-category="${category}" tabindex="-1" aria-label="${name}, ${priceFmt}, change ${chgPct}, ${freshnessText}">
+            <span class="macro-asset-ident">
+              <span class="macro-asset-name">${name}</span>
+              <span class="macro-asset-sym" title="${sourceTime}">${symbol}</span>
+            </span>
+            <span class="macro-asset-values">
               <span class="macro-asset-price">${priceFmt}</span>
-              <span class="tape-chg ${chgClass}" style="font-size: 10.5px; padding: 1px 6px;">${chgPct}</span>
-              <span class="macro-asset-freshness ${freshnessClass}" title="${timestamp || 'Timestamp unavailable'}">${freshnessText}</span>
-            </div>
-          </div>
+              <span class="tape-chg ${chgClass}">${chgPct}</span>
+              <span class="macro-asset-freshness" title="${sourceTime}">${freshnessText}</span>
+            </span>
+            ${index === 0 ? `<span class="macro-asset-chart${chart ? '' : ' macro-asset-chart-empty'}">${chart || range}</span>` : ''}
+          </button>
         `;
       })
       .join('');
@@ -8177,10 +8042,7 @@ function renderMacroRadarPanels() {
 
       row.addEventListener('keydown', (e) => {
         const currentIdx = macroRows.indexOf(row);
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          activateMacroRow(row);
-        } else if (e.key === 'ArrowDown') {
+        if (e.key === 'ArrowDown') {
           e.preventDefault();
           const nextIdx = Math.min(currentIdx + 1, macroRows.length - 1);
           macroRows[nextIdx].focus({ preventScroll: true });
@@ -8215,6 +8077,7 @@ window.apexLoad = (sym) => {
 
 // Multi-Asset Pearson Correlation Heatmap (Tab 9)
 async function loadAndRenderCorrelation(period = '1y') {
+  const run = ++correlationRun;
   const container = document.getElementById('correlation-matrix-container');
   if (!container) return;
 
@@ -8223,6 +8086,7 @@ async function loadAndRenderCorrelation(period = '1y') {
 
   try {
     const data = await api.getCorrelationMatrix(['TCS.NS', 'INFY.NS', '^NSEI', 'GC=F', 'BTC-USD'], period);
+    if (run !== correlationRun || currentActiveWorkspace !== 'compare') return;
     const symbols = data.symbols || [];
     const matrix = data.matrix || [];
 
@@ -8254,15 +8118,20 @@ async function loadAndRenderCorrelation(period = '1y') {
               if (!Array.isArray(row)) return '';
               return `
             <tr>
-              <th style="text-align: left; font-weight: 700; color: #ffffff;">${s1}</th>
+              <th scope="row" style="text-align: left; font-weight: 700; color: var(--text);">${s1}</th>
               ${row
-                .map((val) => {
+                .map((val, column) => {
                   if (val == null || typeof val !== 'number') return '<td class="corr-neutral">—</td>';
                   let cls = 'corr-neutral';
                   if (val >= 0.7) cls = 'corr-high-pos';
                   else if (val >= 0.25) cls = 'corr-med-pos';
                   else if (val <= -0.1) cls = 'corr-neg';
-                  return `<td class="${cls}">${val.toFixed(2)}</td>`;
+                  return `<td class="${cls}">${provenance(val.toFixed(2), {
+                    kind: 'calculation', label: `${s1} and ${symbols[column]} correlation`,
+                    details: data.demo_mode
+                      ? 'MARA synthetic correlation fixture. The demo uses the same sample matrix across date ranges.'
+                      : `Pearson correlation of aligned daily returns over ${period}. Covariance divided by the product of both standard deviations.`,
+                  })}</td>`;
                 })
                 .join('')}
             </tr>
@@ -8273,6 +8142,7 @@ async function loadAndRenderCorrelation(period = '1y') {
       </table>
     `;
   } catch (err) {
+    if (run !== correlationRun || currentActiveWorkspace !== 'compare') return;
     console.error('Correlation error:', err);
     container.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--text-dim);">Unable to calculate correlation matrix.</div>';
     toastError('Correlation unavailable', 'Unable to calculate correlation matrix.', {
@@ -8370,6 +8240,7 @@ function updateScenarioCalculation() {
 
 // Algorithmic Backtesting Simulator (Tab 10)
 function setupBacktesterControls() {
+  setupBacktestTrace();
   const btn = document.getElementById('run-backtest-btn');
   if (btn) {
     btn.addEventListener('click', runBacktestSimulation);
@@ -8381,16 +8252,12 @@ function runBacktestSimulation() {
   const stratSelect = document.getElementById('backtest-strategy-select');
   if (!container || !stratSelect) return;
 
-  const strategy = stratSelect.value;
-  const res = Backtester.run({ candles: currentCandles, strategy });
+  const symbol = currentSymbol || 'TCS.NS';
+  return executeBacktest(symbol, stratSelect.value, res => renderBacktestResults(container, symbol, res));
+}
 
-  if (res.error) {
-    container.innerHTML = `<div style="color: var(--accent-red); padding: 14px; text-align: center;">${res.error}</div>`;
-    return;
-  }
-
-  // Plot BUY/SELL markers on chart
-  if (chartInstance && res.markers) {
+function renderBacktestResults(container, symbol, res) {
+  if (chartInstance && currentSymbol === symbol && currentChartInterval === '1d' && currentCandles.length) {
     chartInstance.setEventMarkers(res.markers);
   }
 
@@ -8401,7 +8268,7 @@ function runBacktestSimulation() {
         <div class="metric-card-val" style="color: ${res.totalReturnPct >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'};">
           ${res.totalReturnPct >= 0 ? '+' : ''}${res.totalReturnPct}%
         </div>
-        <div class="metric-card-sub">Benchmark Buy & Hold: ${res.benchmarkReturnPct}%</div>
+        <div class="metric-card-sub">Benchmark Buy & Hold: ${res.benchmarkReturnPct > 0 ? '+' : ''}${res.benchmarkReturnPct}%</div>
       </div>
       <div class="metric-card">
         <div class="metric-card-label">Strategy Win Rate</div>
@@ -8415,7 +8282,7 @@ function runBacktestSimulation() {
       </div>
     </div>
     <div style="font-size: 11px; color: var(--accent-green); font-weight: 600;">
-      ✓ Simulated ${res.totalTrades} algorithmic signals. Signal markers plotted onto interactive candlestick chart.
+      Simulated ${res.totalTrades} trades using daily price bars.
     </div>
   `;
 }
@@ -8547,6 +8414,19 @@ function renderOneClickReport(stockData, researchData, deepData, v4Data) {
   const rData = researchData || currentResearchData;
   const dData = deepData || currentDeepResearchData;
   const vData = v4Data || currentV4Data;
+  const quote = document.getElementById('report-quote-provenance');
+  if (quote) {
+    const currency = sData?.currency_symbol || getCurrencySymbol(sData?.symbol, sData?.currency);
+    quote.innerHTML = Number.isFinite(sData?.current_price)
+      ? provenance(`Last price ${quotePrice(sData.current_price, currency)}`, {
+        label: `${sData.symbol} last price`, details: overviewQuoteDetails(sData, 'MARA research snapshot'),
+      })
+      : '';
+  }
+  if (!sData && !rData && !dData && !vData) {
+    preview.textContent = researchLoadState === 'loading' ? 'Loading research report…' : 'No report data is available for this asset.';
+    return;
+  }
 
   const md = ResearchReportGenerator.generateMarkdownReport({
     stockData: sData,
@@ -8597,7 +8477,10 @@ function refreshAlertsUI() {
   const allAlerts = alertsManager.getAllAlerts();
   const activeAlerts = allAlerts.filter((a) => !a.triggered);
 
-  if (countNav) countNav.textContent = activeAlerts.length;
+  if (countNav) {
+    countNav.textContent = activeAlerts.length;
+    countNav.closest('button')?.setAttribute('aria-label', `Alerts ${activeAlerts.length}`);
+  }
   if (badge) badge.textContent = `${activeAlerts.length} Active`;
 
   if (!container) return;
@@ -8637,96 +8520,4 @@ function refreshAlertsUI() {
 window.apexDeleteAlert = (id) => {
   alertsManager.removeAlert(id);
   refreshAlertsUI();
-};
-
-// Screener 2.0 Query Builder Setup
-function setupScreenerBuilderControls() {
-  const toggleBtn = document.getElementById('toggle-screener-builder-btn');
-  const wrap = document.getElementById('screener-builder-wrap');
-  const addBtn = document.getElementById('screener-add-rule-btn');
-  const runBtn = document.getElementById('screener-run-builder-btn');
-  const csvBtn = document.getElementById('screener-export-csv-btn');
-  const jsonBtn = document.getElementById('screener-export-json-btn');
-  const combSelect = document.getElementById('screener-combinator');
-
-  if (toggleBtn && wrap) {
-    toggleBtn.addEventListener('click', () => {
-      const isHidden = wrap.style.display === 'none';
-      wrap.style.display = isHidden ? 'block' : 'none';
-      toggleBtn.classList.toggle('active', isHidden);
-      // Update filter count badge
-      const badge = document.getElementById('filter-count-badge');
-      if (badge) {
-        const ruleCount = wrap.querySelectorAll('.screener-rule-item').length;
-        badge.textContent = ruleCount;
-        badge.style.display = ruleCount > 0 ? 'inline-block' : 'none';
-      }
-      if (isHidden) renderScreenerRulesUI();
-    });
-  }
-
-  if (addBtn) {
-    addBtn.addEventListener('click', () => {
-      screenerBuilder.addCondition();
-      renderScreenerRulesUI();
-    });
-  }
-
-  if (combSelect) {
-    combSelect.addEventListener('change', (e) => {
-      screenerBuilder.combinator = e.target.value;
-    });
-  }
-
-  if (runBtn) {
-    runBtn.addEventListener('click', () => {
-      const filtered = screenerBuilder.execute(currentScreenerAssets);
-      renderScreenerTable(filtered);
-    });
-  }
-
-  if (csvBtn) {
-    csvBtn.addEventListener('click', () => {
-      const filtered = screenerBuilder.execute(currentScreenerAssets);
-      screenerBuilder.exportCSV(filtered);
-    });
-  }
-
-  if (jsonBtn) {
-    jsonBtn.addEventListener('click', () => {
-      const filtered = screenerBuilder.execute(currentScreenerAssets);
-      screenerBuilder.exportJSON(filtered);
-    });
-  }
-}
-
-function renderScreenerRulesUI() {
-  const container = document.getElementById('screener-rules-container');
-  if (!container) return;
-
-  container.innerHTML = screenerBuilder.conditions
-    .map(
-      (c) => `
-      <div class="screener-rule-row">
-        <select onchange="window.apexUpdateRule(${c.id}, 'metric', this.value)" class="screener-select">
-          ${SCREENER_METRICS.map((m) => `<option value="${m.id}" ${c.metric === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}
-        </select>
-        <select onchange="window.apexUpdateRule(${c.id}, 'operator', this.value)" class="screener-select" style="width: 60px;">
-          <option value=">" ${c.operator === '>' ? 'selected' : ''}>&gt;</option>
-          <option value=">=" ${c.operator === '>=' ? 'selected' : ''}>&gt;=</option>
-          <option value="<" ${c.operator === '<' ? 'selected' : ''}>&lt;</option>
-          <option value="<=" ${c.operator === '<=' ? 'selected' : ''}>&lt;=</option>
-        </select>
-        <input type="number" value="${c.value}" onchange="window.apexUpdateRule(${c.id}, 'value', this.value)" class="screener-input" style="width: 100px;" />
-        <button onclick="window.apexRemoveRule(${c.id})" class="wl-btn wl-btn-danger" style="padding: 2px 8px; font-size: 11px;">✕</button>
-      </div>
-    `
-    )
-    .join('');
-}
-
-window.apexUpdateRule = (id, key, val) => screenerBuilder.updateCondition(id, key, val);
-window.apexRemoveRule = (id) => {
-  screenerBuilder.removeCondition(id);
-  renderScreenerRulesUI();
 };

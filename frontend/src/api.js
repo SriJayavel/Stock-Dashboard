@@ -4,6 +4,10 @@
  * status updates to the UI.
  */
 import { auth, getAuthToken } from './auth.js';
+import { internationalEquities, internationalEquityAliases, equitySearchKey } from './equity-directory.js';
+import { makeGlobalDemoAsset, makeCrossAssetDemo, globalDemoInterval } from './demo/global-history.js';
+import { loadListedEquities } from './listed-equities.js';
+import { additionalEquities, crossAssetSamples } from './demo/screener-assets.js';
 
 // Base URL configured for production (e.g. Vercel/Netlify pointing to Render/Cloud Run)
 // Falls back to empty string in development to use Vite's dev proxy.
@@ -31,6 +35,7 @@ export function isDemoMode() {
   );
 }
 
+/** @param {boolean} enable */
 export function setDemoMode(enable) {
   if (typeof window === 'undefined') return;
   if (enable) {
@@ -55,17 +60,76 @@ const DEMO_UNIVERSES = {
   indian_leaders: 'Indian Leaders',
   semiconductors_ai: 'Semiconductors & AI',
   crypto: 'Crypto',
+  commodities: 'Commodities',
+  forex: 'Forex',
 };
 const DEMO_STOCKS = new Set([
   'TCS.NS', 'RELIANCE.NS', 'INFY.NS', 'HDFCBANK.NS', 'ICICIBANK.NS',
   'AAPL', 'MSFT', 'GOOGL', 'NVDA', 'TSLA',
 ]);
+const demoGlobalAssets = new Map();
+const extraDemoEquities = new Set(Object.values(additionalEquities).flat());
 
+export function hasDemoEquityHistory(symbol) {
+  return DEMO_STOCKS.has(symbol) || internationalEquities.has(symbol) || extraDemoEquities.has(symbol);
+}
+
+async function getGlobalDemoAsset(symbol) {
+  if (demoGlobalAssets.has(symbol)) return demoGlobalAssets.get(symbol);
+  let listing = internationalEquities.get(symbol);
+  if (!listing && extraDemoEquities.has(symbol)) {
+    listing = (await loadListedEquities()).rows.find(row => row.symbol === symbol);
+  }
+  if (!listing) return undefined;
+  demoGlobalAssets.set(symbol, makeGlobalDemoAsset(listing));
+  return demoGlobalAssets.get(symbol);
+}
+
+let crossAssetCatalog;
+async function loadCrossAssetCatalog() {
+  const [snapshot, histories] = await Promise.all([
+    readFixture(DEMO_ROUTES['/api/markets/overview']),
+    readFixture(`${DEMO_BASE}/benchmark-candles.json`),
+  ]);
+  if (!snapshot) throw new Error('Synthetic market snapshot unavailable');
+  const catalog = new Map();
+  for (const [key, category, existing] of [
+    ['forex', 'Forex', snapshot.forex],
+    ['commodities', 'Commodities', snapshot.commodities],
+    ['crypto', 'Crypto', snapshot.indices.filter(quote => quote.symbol.endsWith('-USD'))],
+  ]) {
+    const bySymbol = new Map(crossAssetSamples[key].map(([symbol, name, currency, price]) => [symbol, { symbol, name, currency, price }]));
+    for (const quote of existing) bySymbol.set(quote.symbol, quote);
+    for (const sample of bySymbol.values()) {
+      const { symbol, name, price } = sample;
+      const currency = sample.currency || (key === 'forex' ? symbol.slice(3, 6) : 'USD');
+      const price_precision = key === 'forex' || price < 10 ? 4 : 2;
+      catalog.set(symbol, makeCrossAssetDemo({ symbol, name, currency, category, price_precision }, sample, histories?.[symbol]));
+    }
+  }
+  return catalog;
+}
+
+function getCrossAssetCatalog() {
+  crossAssetCatalog ||= loadCrossAssetCatalog().catch(error => {
+    crossAssetCatalog = undefined;
+    throw error;
+  });
+  return crossAssetCatalog;
+}
+
+async function getCrossAsset(symbol) {
+  if (!/(=X|=F|-USD)$/.test(symbol)) return undefined;
+  return (await getCrossAssetCatalog()).get(symbol);
+}
+
+/** @param {string} range */
 function normalizeChartRange(range) {
   const value = range.toLowerCase();
   return { '1m': '1mo', '3m': '3mo', '6m': '6mo', all: 'max' }[value] || value;
 }
 
+/** @param {string} symbol @param {string} suffix */
 function demoStockFile(symbol, suffix) {
   const safe = symbol.replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-');
   // Strip query params from suffix (e.g. "history?timeframe=1d" -> "history")
@@ -73,20 +137,39 @@ function demoStockFile(symbol, suffix) {
   return `${DEMO_BASE}/${cleanSuffix}-${safe}.json`;
 }
 
-async function readFixture(path) {
-  const response = await fetch(path);
+/** @param {string} path */
+async function readFixture(path, signal) {
+  const response = await fetch(path, { signal });
   return response.ok ? response.json() : null;
 }
 
-async function demoChartHistory(symbol, interval) {
+/** @param {string} symbol @param {string} interval */
+async function demoChartHistory(symbol, interval, signal) {
   const unavailable = { symbol, interval, candles: [], demo_mode: true, freshness: 'unavailable' };
+  const daily = ['1d', '1wk', '1mo'].includes(interval);
   if (!DEMO_STOCKS.has(symbol)) {
-    return { ...unavailable, message: 'No synthetic price history is available for this symbol.' };
+    const globalAsset = await getGlobalDemoAsset(symbol) || await getCrossAsset(symbol);
+    if (globalAsset) {
+      if (!daily) return { ...unavailable, message: 'Intraday history is unavailable in demo mode. Choose 1D, 1W, or 1M.' };
+      return {
+        ...globalAsset.source, interval, candles: globalDemoInterval(globalAsset.candles, interval),
+        latest_quote: globalAsset.quote,
+      };
+    }
+    const histories = await readFixture(`${DEMO_BASE}/benchmark-candles.json`, signal);
+    const candles = histories && Object.hasOwn(histories, symbol) ? histories[symbol] : null;
+    if (!candles) return { ...unavailable, message: 'No synthetic price history is available for this symbol.' };
+    if (!daily) return { ...unavailable, message: 'Intraday history is unavailable in demo mode. Choose 1D, 1W, or 1M.' };
+    const snapshot = await readFixture(DEMO_ROUTES['/api/markets/overview'], signal);
+    return {
+      ...unavailable, candles, freshness: 'synthetic', data_source: 'Synthetic demo',
+      last_updated: snapshot?.timestamp, latest_quote: demoSnapshotQuote(symbol, snapshot),
+    };
   }
-  if (!['1d', '1wk', '1mo'].includes(interval)) {
+  if (!daily) {
     return { ...unavailable, message: 'Intraday history is unavailable in demo mode. Choose 1D, 1W, or 1M.' };
   }
-  const fixture = await readFixture(demoStockFile(symbol, 'candles'));
+  const fixture = await readFixture(demoStockFile(symbol, 'candles'), signal);
   const last = fixture?.candles?.at(-1);
   if (!last) return { ...unavailable, message: 'No synthetic price history is available for this symbol.' };
   return {
@@ -112,12 +195,11 @@ function demoOverview(quote) {
 
 let demoCatalog;
 async function loadDemoCatalog() {
-  const quotes = new Map();
-  for (const symbol of DEMO_STOCKS) {
+  const entries = await Promise.all([...DEMO_STOCKS].map(async (symbol) => {
     const quote = demoOverview(await readFixture(demoStockFile(symbol, 'overview')));
-    if (quote) quotes.set(symbol, quote);
-  }
-  return quotes;
+    return /** @type {const} */ ([symbol, quote]);
+  }));
+  return new Map(entries.filter(([, quote]) => quote));
 }
 
 function getDemoCatalog() {
@@ -168,13 +250,12 @@ async function demoFetch(url, options) {
   if (pathOnly === '/api/stocks/batch') {
     const symbols = JSON.parse(options.body);
     const catalog = await getDemoCatalog();
-    const snapshot = symbols.some((symbol) => !catalog.has(symbol))
-      ? await readFixture(DEMO_ROUTES['/api/markets/overview'])
-      : null;
-    return symbols.map((symbol) => {
-      const quote = catalog.get(symbol) || demoSnapshotQuote(symbol, snapshot);
+    let snapshot;
+    return Promise.all(symbols.map(async (symbol) => {
+      const asset = catalog.has(symbol) ? null : await getGlobalDemoAsset(symbol) || await getCrossAsset(symbol);
+      const quote = catalog.get(symbol) || asset?.quote || demoSnapshotQuote(symbol, await (snapshot ||= readFixture(DEMO_ROUTES['/api/markets/overview'])));
       return { ...quote, status: quote.current_price == null ? 'unavailable' : 'cached' };
-    });
+    }));
   }
   if (pathOnly === '/api/analytics/sectors') {
     const fixture = await readFixture(DEMO_ROUTES[pathOnly]);
@@ -201,23 +282,47 @@ async function demoFetch(url, options) {
     return { ...fixture, sectors };
   }
   if (pathOnly === '/api/search') {
-    const term = (params.get('q') || '').trim().toLowerCase();
+    const term = equitySearchKey(params.get('q') || '');
     const catalog = await getDemoCatalog();
-    return { results: [...catalog.values()].filter(({ symbol, name }) => `${symbol} ${name}`.toLowerCase().includes(term)) };
+    const listings = [...catalog.values(), ...internationalEquities.values()];
+    const rank = item => {
+      const symbol = equitySearchKey(item.symbol);
+      const name = equitySearchKey(item.name || '');
+      const aliases = Object.hasOwn(internationalEquityAliases, item.symbol) ? internationalEquityAliases[item.symbol] : [];
+      if (symbol === term) return 0;
+      if (symbol.split('.')[0] === term || name === term || aliases.some(alias => equitySearchKey(alias) === term)) return 1;
+      if (symbol.startsWith(term) || name.startsWith(term)) return 2;
+      return symbol.includes(term) || name.includes(term) || aliases.some(alias => equitySearchKey(alias).includes(term))
+        ? 3 : Infinity;
+    };
+    return { results: listings.filter(item => Number.isFinite(rank(item)))
+      .sort((left, right) => rank(left) - rank(right)).slice(0, 20) };
+  }
+  if (pathOnly === '/api/analytics/correlation') {
+    const fixture = await readFixture(DEMO_ROUTES[pathOnly]);
+    if (!fixture) return null;
+    const { symbols, matrix } = fixture;
+    return { ...fixture, matrix: symbols.map(left => symbols.map(right => matrix[left]?.[right] ?? null)) };
   }
   if (pathOnly === '/api/screener') {
-    const fixture = await readFixture(`${DEMO_BASE}/screener.json`);
-    if (!fixture) return null;
     const universe = params.get('universe') || 'us_mega_caps';
     const title = DEMO_UNIVERSES[universe];
-    const symbols = new Set(fixture.universes[title] || []);
+    if (Object.hasOwn(crossAssetSamples, universe)) {
+      const catalog = await getCrossAssetCatalog();
+      const items = [...catalog.values()].map(asset => asset.quote).filter(quote => quote.category === title);
+      return { universe_key: universe, title, items, count: items.length };
+    }
+    const fixture = await readFixture(`${DEMO_BASE}/screener.json`, options?.signal);
+    if (!fixture) return null;
+    const symbols = new Set([...(fixture.universes[title] || []), ...(additionalEquities[universe] || [])]);
     const catalog = await getDemoCatalog();
-    const items = [...catalog.values()].filter(({ symbol }) => symbols.has(symbol));
+    const quotes = await Promise.all([...symbols].map(async symbol => catalog.get(symbol) || (await getGlobalDemoAsset(symbol))?.quote));
+    const items = quotes.filter(Boolean);
     return { universe_key: universe, title: title || 'Demo coverage unavailable', items, count: items.length };
   }
   if (pathOnly === '/api/rss/news') return { items: [], source: 'Demo' };
   if (pathOnly === '/api/markets/candles') {
-    return demoChartHistory(params.get('symbol'), params.get('interval') || '1m');
+    return demoChartHistory(params.get('symbol'), params.get('interval') || '1m', options?.signal);
   }
   let demoUrl;
   if (DEMO_ROUTES[pathOnly]) {
@@ -226,8 +331,10 @@ async function demoFetch(url, options) {
     const parts = pathOnly.split('/');
     const symbol = decodeURIComponent(parts[3] || '');
     const suffix = parts[4] || 'overview';
-    if (suffix === 'history') return demoChartHistory(symbol, params.get('interval') || '1d');
+    if (suffix === 'history') return demoChartHistory(symbol, params.get('interval') || '1d', options?.signal);
     if (suffix === 'overview' && !DEMO_STOCKS.has(symbol)) {
+      const globalAsset = await getGlobalDemoAsset(symbol) || await getCrossAsset(symbol);
+      if (globalAsset) return globalAsset.quote;
       const snapshot = await readFixture(DEMO_ROUTES['/api/markets/overview']);
       return demoSnapshotQuote(symbol, snapshot);
     }
@@ -236,6 +343,51 @@ async function demoFetch(url, options) {
     }
     demoUrl = demoStockFile(symbol, suffix);
     if (suffix === 'overview') return (await getDemoCatalog()).get(symbol) || null;
+    if (suffix === 'research') {
+      const fixture = await readFixture(demoUrl);
+      if (!fixture) return null;
+      const quote = (await getDemoCatalog()).get(symbol);
+      return {
+        ...fixture,
+        currency_symbol: quote?.currency_symbol,
+        provenance: { primary_source: 'MARA synthetic research fixture', cache_status: 'Sample' },
+        price_structure: { current_price: quote?.price },
+        peer_intelligence: {
+          peers: (fixture.peers || []).map(peer => ({ ...peer, pe_trailing: peer.pe })),
+        },
+        research_dossier: { valuation_peer_context: { current_pe: fixture.valuation?.pe_current } },
+      };
+    }
+    if (suffix === 'deep-research') {
+      const fixture = await readFixture(demoUrl);
+      if (!fixture) return null;
+      const envelope = fixture.valuation_envelope;
+      return {
+        ...fixture,
+        quarterly_earnings: (fixture.quarterly_trends || []).map(quarter => ({
+          period_date: quarter.quarter,
+          revenue_str: quarter.revenue?.toLocaleString() ?? '—',
+          operating_income_str: '—',
+          net_income_str: quarter.net_income?.toLocaleString() ?? '—',
+          net_margin_pct: Number.isFinite(quarter.net_income) && quarter.revenue > 0
+            ? Math.round(10000 * quarter.net_income / quarter.revenue) / 100 : null,
+        })),
+        corporate_events: {
+          events: (fixture.corporate_actions || []).map(action => ({
+            date: action.date,
+            type: action.type === 'dividend' ? 'Dividend' : action.type,
+            title: action.description,
+            impact: '—',
+          })),
+        },
+        historical_valuation: envelope ? {
+          current_pe: envelope.pe_current,
+          pe_5y_low: envelope.pe_5y_min,
+          pe_5y_high: envelope.pe_5y_max,
+          sample: true,
+        } : null,
+      };
+    }
   } else {
     return null;
   }
@@ -254,10 +406,12 @@ class ApiClient {
   }
 
   async fetchWithRetry(url, options = {}, retries = 2, timeoutMs = 45000) {
+    options.signal?.throwIfAborted();
     // Demo mode: serve synthetic data from static JSON files, no live API calls.
     // Fail closed — never fall through to a live network request in demo mode.
     if (isDemoMode()) {
       const data = await demoFetch(url, options);
+      options.signal?.throwIfAborted();
       if (data !== null) return data;
       throw new Error(`[DEMO] No synthetic fixture for ${url}`);
     }
@@ -278,7 +432,9 @@ class ApiClient {
           ...(options.headers || {}),
           ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken() }` } : {}),
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: options.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
       });
 
       clearTimeout(coldStartTimer);
@@ -287,9 +443,7 @@ class ApiClient {
       if (!response.ok) {
         if (response.status === 401 && !url.startsWith('/api/auth/')) {
           await auth.expireToken();
-          const expired = new Error('Your Mara session has expired. Please sign in again.');
-          expired.authExpired = true;
-          throw expired;
+          throw Object.assign(new Error('Your MARA session has expired. Please sign in again.'), { authExpired: true });
         }
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
@@ -297,6 +451,10 @@ class ApiClient {
       return await response.json();
     } catch (error) {
       clearTimeout(coldStartTimer);
+      if (options.signal?.aborted) {
+        this.setStatus({ isWaking: false, message: '' });
+        throw error;
+      }
       if (error?.authExpired) throw error;
 
       // Extract status code from error message (e.g., "HTTP 422: Unprocessable Entity")
@@ -328,12 +486,12 @@ class ApiClient {
     return this.fetchWithRetry('/api/markets/refresh', { method: 'POST' }, 0, 15000);
   }
 
-  async getStockOverview(symbol) {
+  async getStockOverview(symbol, signal) {
     const sym = (symbol || '').trim().replace(/\//g, '');
-    return this.fetchWithRetry(`/api/stocks/${encodeURIComponent(sym)}/overview`);
+    return this.fetchWithRetry(`/api/stocks/${encodeURIComponent(sym)}/overview`, { signal });
   }
 
-  async getBatchStockOverview(symbols) {
+  async getBatchStockOverview(symbols, signal) {
     if (!symbols || symbols.length === 0) return [];
     return this.fetchWithRetry('/api/stocks/batch', {
       method: 'POST',
@@ -341,21 +499,29 @@ class ApiClient {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(symbols.slice(0, 50)),
+      signal,
     });
   }
 
-  async getStockHistory(symbol, timeframe = 'max', interval = '1d') {
+  async getStockHistory(symbol, timeframe = 'max', interval = '1d', signal) {
     const sym = (symbol || '').trim().replace(/\//g, '');
     return this.fetchWithRetry(
-      `/api/stocks/${encodeURIComponent(sym)}/history?timeframe=${normalizeChartRange(timeframe)}&interval=${interval}`
+      `/api/stocks/${encodeURIComponent(sym)}/history?timeframe=${normalizeChartRange(timeframe)}&interval=${interval}`,
+      { signal }
     );
   }
 
-  async getMarketCandles(symbol, interval = '1m', range = '1d') {
+  async getMarketCandles(symbol, interval = '1m', range = '1d', signal) {
     const sym = (symbol || '').trim().replace(/\//g, '');
     return this.fetchWithRetry(
-      `/api/markets/candles?symbol=${encodeURIComponent(sym)}&interval=${interval}&range=${normalizeChartRange(range)}`
+      `/api/markets/candles?symbol=${encodeURIComponent(sym)}&interval=${interval}&range=${normalizeChartRange(range)}`,
+      { signal }
     );
+  }
+
+  async getAttributedNews(symbol, signal) {
+    if (isDemoMode()) return { news_status: 'archive', news_events: [] };
+    return this.fetchWithRetry(`/api/research/news?symbol=${encodeURIComponent(symbol)}`, { signal }, 0, 12000);
   }
 
   async getStockResearch(symbol) {
@@ -363,12 +529,12 @@ class ApiClient {
     return this.fetchWithRetry(`/api/stocks/${encodeURIComponent(sym)}/research`);
   }
 
-  async searchAssets(query) {
-    return this.fetchWithRetry(`/api/search?q=${encodeURIComponent(query)}`);
+  async searchAssets(query, signal) {
+    return this.fetchWithRetry(`/api/search?q=${encodeURIComponent(query)}`, { signal }, 0, 8000);
   }
 
-  async getScreener(universe = 'us_mega_caps') {
-    return this.fetchWithRetry(`/api/screener?universe=${encodeURIComponent(universe)}`);
+  async getScreener(universe = 'us_mega_caps', signal) {
+    return this.fetchWithRetry(`/api/screener?universe=${encodeURIComponent(universe)}`, { signal });
   }
 
   async getDeepResearch(symbol) {
@@ -439,6 +605,9 @@ export class MarketWebSocket {
     this.reconnectDelay = 1000;
     this.heartbeatInterval = null;
     this.isConnecting = false;
+    this.reconnectTimer = null;
+    this.cancelConnection = null;
+    this.pollingRequest = null;
 
     // Polling fallback for platforms without WebSocket support (e.g., Vercel)
     this.pollingInterval = null;
@@ -471,12 +640,17 @@ export class MarketWebSocket {
     this.isConnecting = true;
     const wsUrl = `${WS_BASE}/ws/markets`;
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
+      let connectionTimeout;
       try {
         this.ws = new WebSocket(wsUrl);
+        this.cancelConnection = () => {
+          clearTimeout(connectionTimeout);
+          resolve();
+        };
 
         // Connection timeout - if WebSocket doesn't connect in 5s, fall back to polling
-        const connectionTimeout = setTimeout(() => {
+        connectionTimeout = setTimeout(() => {
           if (this.isConnecting && this.ws?.readyState !== WebSocket.OPEN) {
             console.warn('[MarketWS] Connection timeout - falling back to polling');
             this.ws.close();
@@ -499,6 +673,7 @@ export class MarketWebSocket {
 
         this.ws.onclose = (event) => {
           clearTimeout(connectionTimeout);
+          resolve();
           console.log('[MarketWS] Disconnected:', event.code, event.reason);
           this.isConnecting = false;
           this._clearHeartbeat();
@@ -554,7 +729,8 @@ export class MarketWebSocket {
     const delay = this.reconnectDelay * Math.pow(2, this.reconnectAttempts) + Math.random() * 1000;
     this.reconnectAttempts++;
     console.log(`[MarketWS] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
-    setTimeout(() => this.connect(), delay);
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 
   _clearHeartbeat() {
@@ -616,6 +792,8 @@ export class MarketWebSocket {
 
     console.log('[MarketWS] Starting polling fallback');
     this.usePollingFallback = true;
+    const controller = new AbortController();
+    this.pollingRequest = controller;
     this._setStatus('polling');
 
     const poll = async () => {
@@ -626,6 +804,7 @@ export class MarketWebSocket {
         const symbols = Array.from(this.subscriptions);
         const response = await fetch(`${API_BASE}/api/stocks/batch`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
             ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
@@ -635,6 +814,7 @@ export class MarketWebSocket {
 
         if (response.ok) {
           const data = await response.json();
+          if (controller.signal.aborted) return;
           if (data.results) {
             data.results.forEach(item => {
               if (item.status === 'cached' && item.current_price != null) {
@@ -650,11 +830,11 @@ export class MarketWebSocket {
           }
         }
       } catch (e) {
-        console.warn('[MarketWS] Polling error:', e);
+        if (!controller.signal.aborted) console.warn('[MarketWS] Polling error:', e);
       }
 
       // Schedule next poll
-      if (this.usePollingFallback) {
+      if (!controller.signal.aborted) {
         this.pollingInterval = setTimeout(poll, this.pollingIntervalMs);
       }
     };
@@ -668,6 +848,8 @@ export class MarketWebSocket {
 
     console.log('[MarketWS] Stopping polling fallback');
     this.usePollingFallback = false;
+    this.pollingRequest?.abort();
+    this.pollingRequest = null;
 
     if (this.pollingInterval) {
       clearTimeout(this.pollingInterval);
@@ -675,7 +857,7 @@ export class MarketWebSocket {
     }
   }
 
-  onPriceUpdate(symbol, callback) {
+  subscribePriceUpdates(symbol, callback) {
     if (!this.handlers.has(symbol)) {
       this.handlers.set(symbol, new Set());
     }
@@ -684,9 +866,14 @@ export class MarketWebSocket {
   }
 
   disconnect() {
+    clearTimeout(this.reconnectTimer);
+    this.cancelConnection?.();
+    this.cancelConnection = null;
+    this.isConnecting = false;
     this._clearHeartbeat();
     this._stopPollingFallback();
     if (this.ws) {
+      this.ws.onopen = this.ws.onclose = this.ws.onerror = this.ws.onmessage = null;
       this.ws.close(1000, 'Client disconnect');
       this.ws = null;
     }

@@ -1,105 +1,82 @@
-# 📈 Apex Financial Terminal (MARA) v2.0
+# MARA Equities Research Terminal
 
-[![CI Pipeline](https://github.com/Phantom-Jay/Stock-Dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/Phantom-Jay/Stock-Dashboard/actions/workflows/ci.yml)
-[![Python Version](https://img.shields.io/badge/python-3.12%20%7C%203.14-blue)](https://www.python.org/)
+MARA is a portfolio project for researching Indian and global markets. Browse benchmarks, screen assets, and work through an equity idea from the price chart to company disclosures.
 
-> **High-Performance Equities Research Terminal for Indian (NSE/BSE) & Global Financial Assets**  
-> Built with **FastAPI**, **Hexagonal Architecture**, **Two-Tier Cache (L1 Memory + L2 Redis)**, and a custom **HTML5 Canvas Charting Engine**.
+[**Open the interactive demo**](https://mara-stock-terminal.vercel.app/?freeze=1#/markets) · [Engineering benchmarks](BENCHMARKS.md) · [Interface walkthrough](docs/design.md)
 
-## Portfolio demo
+[![CI](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/SriJayavel/Stock-Dashboard/actions/workflows/ci.yml)
 
-Explore global benchmarks, search for AAPL or TCS, open an interactive price chart, and try the screener or watchlist. The demo uses synthetic fixtures and browser storage. It requires no account, API keys, or backend.
+![MARA Markets workspace showing global benchmark quotes, day ranges, and intraday sparklines](frontend/tests/visual.spec.js-snapshots/markets-dark-win32.png)
+
+The public demo runs without an account or API keys. Market prices and histories are synthetic. The stock directory includes reference listings, and Research links to original company disclosures where available.
+
+## Explore the demo
+
+| Workspace | Try it |
+| --- | --- |
+| [Markets](https://mara-stock-terminal.vercel.app/?freeze=1#/markets) | Sort global benchmarks, then open a price's provenance to see how the figure was sourced. |
+| [Discover](https://mara-stock-terminal.vercel.app/?freeze=1#/discover) | Find a listing in the 15,000+ stock directory, filter for quote and chart coverage, or export a category screen. |
+| [Analyze](https://mara-stock-terminal.vercel.app/?freeze=1#/symbol/TCS.NS/chart) | Draw a price level, manage indicators, overlay a peer on a shared percentage scale, or export the chart. |
+| [Compare](https://mara-stock-terminal.vercel.app/?freeze=1#/compare/benchmarks/nifty-sensex) | Compare NIFTY 50 and SENSEX across shared trading sessions and scrub the timeline. |
+| [Research](https://mara-stock-terminal.vercel.app/?freeze=1#/research/TCS.NS/news) | Read attributed context, explore earnings, or run an EMA crossover or RSI mean-reversion scenario. |
+| [Monitor](https://mara-stock-terminal.vercel.app/?freeze=1#/monitor) | Organize a watchlist and create browser-based price alerts. |
+
+## Run locally
+
+Use Node.js 22.12 or newer. CI and Docker use Node.js 24.
+
+```bash
+git clone https://github.com/SriJayavel/Stock-Dashboard.git
+cd Stock-Dashboard/frontend
+npm ci
+npm run build:demo
+npm run preview
+```
+
+Open the URL printed by Vite. Use **Ctrl+K** or **⌘K** to find TCS or AAPL. Press **?** for shortcuts. Add `?freeze=1` before the hash route to pause simulated prices for repeatable screenshots.
+
+For local FastAPI development, separate frontend hosting, or Docker deployment, see the [deployment guide](docs/deployment.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    Client["Vite client and Canvas chart"] -.->|"Demo build"| Fixtures["Bundled synthetic data"]
+    Client -->|"Provider-backed build"| API["FastAPI feature services"]
+    API --> Cache["In-memory cache and optional Redis"]
+    API --> Providers["Market data adapters"]
+```
+
+- **Deterministic demo.** The shipped build exercises the real browser workflows with local data. The browser suite checks that it makes zero live API calls.
+- **Custom chart and analytics.** Canvas 2D renders candles, indicators, and drawings. The benchmark suite checks indicator agreement against an independent pandas reference and exercises cache and provider fallback behavior. [Benchmark results](BENCHMARKS.md)
+- **Cache-only batch quotes.** The directory can look up cached provider quotes one page at a time in a live deployment. Cache misses stay pending and the full listing snapshot remains searchable. [Stock directory sources](docs/equity-directory.md)
+- **Browser storage.** Watchlists, notes, and drawings persist locally. [Architecture decisions](docs/adr/)
+
+## Verify changes
+
+From the repository root, install the Python dependencies and run the backend tests.
+
+```bash
+python -m pip install -r backend/requirements.txt pytest pytest-asyncio
+python -m pytest
+```
+
+Run the frontend checks against the built demo. Local Playwright runs use Google Chrome. CI installs Chromium.
 
 ```bash
 cd frontend
 npm ci
-npm run build
-npm run preview
+npm run lint
+npm run typecheck
+npm run test:unit
+npm run build:demo
+npm run test:demo
 ```
 
-The root Vercel configuration builds this static demo. If your static host uses `frontend` as its project root, set the build command to `npm run build` and the output directory to `dist`. The demo uses bundled fixtures even when the host has live API or Supabase environment variables.
+From the repository root, `python scripts/verify_frontend_secrets.py` scans the built frontend bundle. Use `npm run gen:demo` to regenerate the synthetic market snapshot and benchmark histories. `node scripts/gen-stock-candles.cjs --candles-only` regenerates the stock candles and corresponding quote fixtures.
 
-For authorized provider-backed use, build with `npm run build:live` or use the Dockerfile, which builds and serves the live frontend with FastAPI. For a separately hosted live frontend, set `VITE_API_BASE_URL` to the FastAPI origin. Call the protected `POST /internal/refresh-cache` endpoint from a scheduler to populate the market snapshot.
+## Data and license
 
----
+MARA is a research and education project with no trade execution. [Data and compliance notes](docs/compliance.md)
 
-## 🏗️ Architecture Overview
-
-The platform uses a decoupled hexagonal pattern separating core quantitative algorithms from external market providers:
-
-```text
-Stock-Dashboard/
-├── backend/
-│   ├── core/                  # Pure domain entities, value objects & abstract protocols
-│   ├── adapters/              # Concrete implementations (NSE, yfinance, Upstash Redis, Supabase)
-│   ├── features/              # Modular services (research, screener, deep research, warmer)
-│   ├── api/                   # Thin FastAPI HTTP routes, security headers & CORS allowlist
-│   └── tests/                 # 102 unit, contract, and regression tests (100% offline)
-├── frontend/                  # Vite + Vanilla JS Client
-│   ├── src/
-│   │   ├── chart.js           # 60fps hardware-accelerated HTML5 Canvas chart
-│   │   ├── indicators.js      # Zero-dependency mathematical indicators (RSI, MACD, BB, EMAs)
-│   │   ├── backtester.js      # Strategy simulator (Sharpe, Sortino, Drawdown, Friction)
-│   │   ├── watchlist.js       # Multi-tab synchronized localStorage manager
-│   │   └── api.js             # Resilient client with cold-start retry & demo routing
-│   └── public/demo/           # Deterministic synthetic data fixtures for offline demo mode
-├── benchmarks/                # Reproducible latency, throughput & indicator precision scripts
-├── docs/                      # Compliance audits, data-flow matrices & Architecture Decision Records (ADRs)
-└── .github/workflows/         # CI testing (pytest + Playwright) & automated cache warming
-```
-
----
-
-## ⚡ Measured Engineering Benchmarks
-
-Every claim in this repository is measured and reproducible via scripts committed in [`/benchmarks`](./benchmarks) (see [`BENCHMARKS.md`](./BENCHMARKS.md)):
-
-- **Cache Throughput:** `19,186 req/sec` with **`0.0037 ms` (3.7 µs)** p95 latency on primed L1 in-memory hits (`benchmarks/benchmark_cache.py`).
-- **Cache Hit Rate:** **`94.70%`** under power-law equity distribution, reducing upstream provider calls by > 88%.
-- **Indicator Accuracy:** **$MAE < 10^{-12}$** maximum absolute error verified against analytical formulas across RSI, MACD, EMAs, and Bollinger Bands (`benchmarks/verify_indicators.mjs`).
-- **Failover Routing:** Automated circuit-breaker switches from direct NSE (`.NS`) to fallback provider on HTTP 403 or network timeout with zero unhandled exceptions (`benchmarks/failover_sim.py`).
-
----
-
-## 🧠 Key Architectural Decisions
-
-1. **Hexagonal Domain Boundaries ([ADR-001](./docs/adr/0001-hexagonal-architecture.md)):** Core analytics depend strictly on abstract protocols (`MarketDataProvider`, `CacheProtocol`), enabling 102 tests to run in seconds without internet access.
-2. **Two-Tier Resilient Cache ([ADR-002](./docs/adr/0002-two-tier-hybrid-cache.md)):** L1 in-memory `TTLCache` handles microsecond repeat reads; L2 Upstash Redis persists data across serverless container restarts.
-3. **Epistemological Contract ([ADR-003](./docs/adr/0003-epistemological-contract-no-speculation.md)):** Strict separation of *Fact $\rightarrow$ Metric $\rightarrow$ Context*. Valuation multiples are represented strictly as historical distribution percentiles (e.g. 82nd percentile), avoiding subjective advice triggers under SEBI (Research Analysts) Regulations 2014.
-4. **Zero-Knowledge Client Storage ([ADR-004](./docs/adr/0004-client-side-only-user-storage.md)):** User watchlists, notes, and alerts reside exclusively in browser `localStorage`. Zero personal portfolio data is sent to or stored in backend databases, honoring India's DPDP Act 2023.
-
----
-
-## 🚀 Quick Start (5 Commands)
-
-```bash
-# 1. Clone repository
-git clone https://github.com/Phantom-Jay/Stock-Dashboard.git && cd Stock-Dashboard
-
-# 2. Run backend test suite (102 tests)
-pip install -r backend/requirements.txt && pytest backend/tests
-
-# 3. Start FastAPI backend
-uvicorn backend.main:app --port 8000
-
-# 4. In a new terminal: Install frontend dependencies & run demo verification
-cd frontend && npm ci && npm run build:demo && npm run test:demo
-
-# 5. Launch frontend dev server
-npm run dev
-```
-
-Open your browser at `http://localhost:5173`.
-
----
-
-## ⚠️ Known Limitations & Compliance Position
-
-- The portfolio deployment uses synthetic data for research and education. It cannot place trades.
-- Before hosting provider data, verify rights for collection, caching, display, export, and redistribution. Review the intended research output with qualified counsel before offering it publicly. See the [NSE data usage policy](https://betanseapi.nseindia.com/static/market-data/nse-data-policy), [yfinance usage note](https://github.com/ranaroussi/yfinance), and [SEBI Research Analysts FAQ](https://www.sebi.gov.in/sebi_data/attachdocs/jul-2025/1753268710217.pdf).
-- A separately operated account-enabled deployment must document its actual authentication provider, hosting region, retention, and privacy contact.
-
----
-
-## 📄 License
-Confirm ownership and add an explicit repository license before representing this code as open source or granting reuse rights. Third-party code, assets, and market data retain their own terms.
+The source code is available under the [MIT License](LICENSE). Third-party data and assets retain their own terms.

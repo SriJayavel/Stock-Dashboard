@@ -1,11 +1,11 @@
 {
-  "name": "Mara Stock Dashboard",
-  "short_name": "Mara Dashboard",
-  "description": "Real-time equities intelligence, TradingView charts, valuation multiples, and institutional analytics for market research.",
+  "name": "MARA · Equities research terminal",
+  "short_name": "MARA",
+  "description": "Global benchmarks, custom Canvas price charts, and historical valuation metrics.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111215",
-  "theme_color": "#111215",
+  "background_color": "#0e0f11",
+  "theme_color": "#0e0f11",
   "orientation": "portrait-primary",
   "scope": "/",
   "icons": [
@@ -32,17 +32,17 @@
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     },
     {
-      "name": "Screener",
-      "short_name": "Screener",
+      "name": "Discover",
+      "short_name": "Discover",
       "description": "Dynamic multi-rule stock screener",
-      "url": "/#/screener",
+      "url": "/#/discover",
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     },
     {
       "name": "Analyze",
       "short_name": "Analyze",
       "description": "Chart analysis workstation",
-      "url": "/#/analyze",
+      "url": "/#/symbol/TCS.NS/chart",
       "icons": [{ "src": "/favicon.svg", "sizes": "192x192" }]
     }
   ]

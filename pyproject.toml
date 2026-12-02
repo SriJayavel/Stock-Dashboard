@@ -1,26 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=66.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mara-stock-dashboard"
 version = "3.0.0"
-description = "High-frequency financial market terminal and analytics engine"
+description = "Equities research terminal and market analytics API"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = [
-    "fastapi>=0.110.0",
-    "uvicorn[standard]>=0.28.0",
-    "pydantic>=2.6.0",
-    "pydantic-settings>=2.7.0",
-    "yfinance>=0.2.38",
-    "pandas>=2.2.0",
-    "numpy>=1.26.0",
-    "requests>=2.31.0",
-    "cachetools>=5.3.3",
-    "redis>=5.0.3",
-    "aiofiles>=23.2.1",
-]
+dynamic = ["dependencies"]
 
 [project.optional-dependencies]
 dev = [
@@ -33,6 +21,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["backend*"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["backend/requirements.txt"]}
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -54,6 +45,3 @@ unsafe-fixes = true
 quote-style = "double"
 indent-style = "space"
 line-ending = "lf"
-
-[tool.pre-commit-hooks]
-# This section is for reference; actual hooks are in .pre-commit-config.yaml

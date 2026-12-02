@@ -65,7 +65,7 @@
 |-------------|------------------|
 | `docs/supabase-account-setup.md` | Authentication architecture |
 | `AGENTS.md` | Project rules and architecture principles |
-| `ARCHITECTURE.md` | System architecture overview |
+| `ARCHITECTURE.md` (retired) | System architecture overview at the time of the audit. See [ADR 001](../adr/0001-hexagonal-architecture.md) for the current architecture. |
 | `CODEBASE_STRUCTURE.md` | Technical documentation |
 
 ### 6. Data Files
@@ -90,11 +90,11 @@
 | Source File | Purpose in Audit |
 |-------------|------------------|
 | `frontend/public/legal/terms-and-conditions.html` | Published Terms and Conditions |
-| `frontend/public/legal/terms-and-conditions.md` | Source Terms and Conditions |
+| `docs/legal/terms-and-conditions.md` | Source Terms and Conditions |
 | `frontend/public/legal/privacy-policy.html` | Published Privacy Policy |
-| `frontend/public/legal/privacy-policy.md` | Source Privacy Policy |
+| `docs/legal/privacy-policy.md` | Source Privacy Policy |
 | `frontend/public/legal/risk-disclosure.html` | Published Risk Disclosure |
-| `frontend/public/legal/risk-disclosure.md` | Source Risk Disclosure |
+| `docs/legal/risk-disclosure.md` | Source Risk Disclosure |
 | `frontend/dist/legal/` | Deployed copies of all legal documents |
 | `backend/main.py` | FastAPI routes serving legal pages and grievance endpoint |
 

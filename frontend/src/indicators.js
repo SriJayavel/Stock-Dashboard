@@ -1,6 +1,6 @@
 /**
  * Mara - Client-Side Technical Indicator Engine & Registry
- * Provides pure mathematical computation for 37 technical indicators.
+ * Provides pure mathematical computation for the chart's technical studies.
  *
  * Epistemological & Honesty Contracts:
  * 1. Warm-up bars are strictly null (never 0, never plotted).
@@ -10,29 +10,25 @@
  * 5. Zero speculative/signal language: strictly descriptive mathematical outputs.
  */
 
+import { additionalTechnicalStudies } from './technical-studies.js';
+
 // --------------------------------------------------------------------------
 // Muted 8-Tone Palette for Dynamic Multi-Series Assignment
 // --------------------------------------------------------------------------
 export const INDICATOR_PALETTE = [
-  '#6366f1', // Indigo Slate
-  '#2dd4bf', // Cool Teal
-  '#a855f7', // Muted Violet
-  '#38bdf8', // Steel Cyan
+  '#eac47a', // Warm Gold
+  '#c6a66b', // Sandstone
+  '#a99a84', // Muted Violet
+  '#c1a574', // Warm Taupe
   '#fb7185', // Dusty Rose
-  '#94a3b8', // Slate Neutral
-  '#818cf8', // Periwinkle
-  '#06b6d4', // Cyan Grey
+  '#a3a39a', // Stone Grey
+  '#c2b396', // Pale Sand
+  '#b88b62', // Copper
 ];
 
 // Helper to check if instrument has valid volume data
 export function hasValidVolume(bars) {
-  if (!bars || bars.length === 0) return false;
-  let nonZeroCount = 0;
-  for (let i = 0; i < Math.min(bars.length, 50); i++) {
-    const v = bars[i].volume;
-    if (v != null && v > 0) nonZeroCount++;
-  }
-  return nonZeroCount > 0;
+  return bars?.some(({ volume }) => Number.isFinite(volume) && volume > 0) ?? false;
 }
 
 // --------------------------------------------------------------------------
@@ -171,6 +167,58 @@ export function calculateTrueRange(bars) {
 // Indicator Calculation Registry
 // --------------------------------------------------------------------------
 
+function toPoints(bars, values) {
+  return bars.map(({ time }, index) => ({ time, value: values[index] ?? null }));
+}
+
+function smoothAvailableEMA(values, period) {
+  const result = new Array(values.length).fill(null);
+  const alpha = 2 / (period + 1);
+  let count = 0;
+  let average = null;
+  values.forEach((value, index) => {
+    if (!Number.isFinite(value)) {
+      count = 0;
+      average = null;
+      return;
+    }
+    average = count === 0 ? value : average + alpha * (value - average);
+    count++;
+    if (count >= period) result[index] = average;
+  });
+  return result;
+}
+
+function smoothAvailableSMA(values, period) {
+  const result = new Array(values.length).fill(null);
+  for (let i = period - 1; i < values.length; i++) {
+    const window = values.slice(i - period + 1, i + 1);
+    if (window.every(Number.isFinite)) result[i] = window.reduce((sum, value) => sum + value, 0) / period;
+  }
+  return result;
+}
+
+function cascadedEMA(values, period, depth) {
+  const offset = period - 1;
+  const stages = [calculateEMAValues(values, period)];
+  for (let stage = 1; stage < depth; stage++) {
+    const warmup = stage * offset;
+    const previous = stages[stage - 1].slice(warmup);
+    stages.push([...Array(warmup).fill(null), ...calculateEMAValues(previous, period)]);
+  }
+  return stages;
+}
+
+function dateBoundary(date) {
+  return date ? Date.parse(`${date}T00:00:00Z`) / 1000 : -Infinity;
+}
+
+function candleTimestamp(time) {
+  if (typeof time === 'number') return time < 1e11 ? time : time / 1000;
+  if (typeof time === 'string') return Date.parse(time) / 1000;
+  return time?.year ? Date.UTC(time.year, time.month - 1, time.day) / 1000 : NaN;
+}
+
 export const INDICATOR_REGISTRY = {
   // ==========================================
   // TIER 1: OVERLAYS
@@ -188,7 +236,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Sum(Close, N) / N',
     levels: [],
-    render: [{ key: 'sma', type: 'line', title: 'SMA', defaultColor: '#6366f1' }],
+    render: [{ key: 'sma', type: 'line', title: 'SMA', defaultColor: '#b69b6d' }],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
       const sma = calculateSMAValues(closes, p.period);
@@ -232,7 +280,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Sum(Close[i-N+1+j] · (j+1)) / (N · (N + 1) / 2)',
     levels: [],
-    render: [{ key: 'wma', type: 'line', title: 'WMA', defaultColor: '#38bdf8' }],
+    render: [{ key: 'wma', type: 'line', title: 'WMA', defaultColor: '#c1a574' }],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
       const wma = calculateWMAValues(closes, p.period);
@@ -248,6 +296,7 @@ export const INDICATOR_REGISTRY = {
     short: 'BB',
     group: 'overlay',
     pane: 'overlay',
+    band: ['upper', 'lower'],
     params: { period: 20, stdDev: 2 },
     paramDefs: [
       { key: 'period', name: 'Period', type: 'number', min: 1, max: 200, default: 20 },
@@ -259,7 +308,7 @@ export const INDICATOR_REGISTRY = {
     levels: [],
     render: [
       { key: 'upper', type: 'line', title: 'BB Upper', defaultColor: 'rgba(160, 160, 160, 0.4)', lineStyle: 2 },
-      { key: 'middle', type: 'line', title: 'BB Middle', defaultColor: '#6366f1' },
+      { key: 'middle', type: 'line', title: 'BB Middle', defaultColor: '#b69b6d' },
       { key: 'lower', type: 'line', title: 'BB Lower', defaultColor: 'rgba(160, 160, 160, 0.4)', lineStyle: 2 },
     ],
     compute: (bars, p) => {
@@ -299,7 +348,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'HL/2 ± (Multiplier · ATR); Ratchet trailing stop on trend flip',
     levels: [],
-    render: [{ key: 'supertrend', type: 'line', title: 'Supertrend', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'supertrend', type: 'line', title: 'Supertrend', defaultColor: '#c6a66b' }],
     compute: (bars, p) => {
       const tr = calculateTrueRange(bars);
       const atr = calculateWilderValues(tr, p.period);
@@ -444,7 +493,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period + 1,
     formula: 'RSI = 100 - (100 / (1 + AvgGain / AvgLoss)) [Wilder Smoothing]',
     levels: [30, 70],
-    render: [{ key: 'rsi', type: 'line', title: 'RSI', defaultColor: '#6366f1' }],
+    render: [{ key: 'rsi', type: 'line', title: 'RSI', defaultColor: '#b69b6d' }],
     compute: (bars, p) => {
       const rsi = new Array(bars.length).fill(null);
       if (bars.length <= p.period) return { rsi: bars.map((b, i) => ({ time: b.time, value: rsi[i] })) };
@@ -504,9 +553,9 @@ export const INDICATOR_REGISTRY = {
     formula: 'MACD = EMA(fast) - EMA(slow); Signal = EMA(MACD, signal); Hist = MACD - Signal',
     levels: [0],
     render: [
-      { key: 'macd', type: 'line', title: 'MACD', defaultColor: '#6366f1' },
+      { key: 'macd', type: 'line', title: 'MACD', defaultColor: '#b69b6d' },
       { key: 'signal', type: 'line', title: 'Signal', defaultColor: '#e8b34e' },
-      { key: 'hist', type: 'histogram', title: 'Histogram', defaultColor: '#2dd4bf' },
+      { key: 'hist', type: 'histogram', title: 'Histogram', defaultColor: '#c6a66b' },
     ],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
@@ -581,7 +630,7 @@ export const INDICATOR_REGISTRY = {
     formula: '%K = SMA((Close - LL) / (HH - LL) · 100, smoothK); %D = SMA(%K, periodD)',
     levels: [20, 80],
     render: [
-      { key: 'k', type: 'line', title: '%K', defaultColor: '#6366f1' },
+      { key: 'k', type: 'line', title: '%K', defaultColor: '#b69b6d' },
       { key: 'd', type: 'line', title: '%D', defaultColor: '#e8b34e' },
     ],
     compute: (bars, p) => {
@@ -645,7 +694,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'TP = (H+L+C)/3; CCI = (TP - SMA(TP)) / (0.015 · MeanDev(TP))',
     levels: [-100, 100],
-    render: [{ key: 'cci', type: 'line', title: 'CCI', defaultColor: '#a855f7' }],
+    render: [{ key: 'cci', type: 'line', title: 'CCI', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       const tp = bars.map((b) => (b.high + b.low + b.close) / 3);
       const smaTp = calculateSMAValues(tp, p.period);
@@ -710,7 +759,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: '((Close[i] - Close[i-N]) / Close[i-N]) · 100',
     levels: [0],
-    render: [{ key: 'roc', type: 'line', title: 'ROC', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'roc', type: 'line', title: 'ROC', defaultColor: '#c6a66b' }],
     compute: (bars, p) => {
       const roc = new Array(bars.length).fill(null);
       for (let i = p.period; i < bars.length; i++) {
@@ -740,8 +789,8 @@ export const INDICATOR_REGISTRY = {
     formula: 'DX = 100 · |+DI - -DI| / (+DI + -DI); ADX = Wilder(DX, N)',
     levels: [20, 25],
     render: [
-      { key: 'adx', type: 'line', title: 'ADX', defaultColor: '#6366f1' },
-      { key: 'plusDI', type: 'line', title: '+DI', defaultColor: '#2dd4bf' },
+      { key: 'adx', type: 'line', title: 'ADX', defaultColor: '#b69b6d' },
+      { key: 'plusDI', type: 'line', title: '+DI', defaultColor: '#c6a66b' },
       { key: 'minusDI', type: 'line', title: '-DI', defaultColor: '#fb7185' },
     ],
     compute: (bars, p) => {
@@ -818,7 +867,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'ATR = Wilder(TrueRange, N)',
     levels: [],
-    render: [{ key: 'atr', type: 'line', title: 'ATR', defaultColor: '#a855f7' }],
+    render: [{ key: 'atr', type: 'line', title: 'ATR', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       const tr = calculateTrueRange(bars);
       const atr = calculateWilderValues(tr, p.period);
@@ -844,7 +893,7 @@ export const INDICATOR_REGISTRY = {
     warmup: () => 1,
     formula: 'Cumulative volume signed by direction of Close vs PrevClose',
     levels: [],
-    render: [{ key: 'obv', type: 'line', title: 'OBV', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'obv', type: 'line', title: 'OBV', defaultColor: '#c6a66b' }],
     compute: (bars) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -879,7 +928,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Sum(Volume, N) / N',
     levels: [],
-    render: [{ key: 'volSma', type: 'line', title: 'Vol SMA', defaultColor: '#38bdf8' }],
+    render: [{ key: 'volSma', type: 'line', title: 'Vol SMA', defaultColor: '#c1a574' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -942,7 +991,7 @@ export const INDICATOR_REGISTRY = {
     warmup: () => 1,
     formula: 'Cumulative Volume * ((Close - PrevClose) / PrevClose)',
     levels: [0],
-    render: [{ key: 'pvt', type: 'line', title: 'PVT', defaultColor: '#06b6d4' }],
+    render: [{ key: 'pvt', type: 'line', title: 'PVT', defaultColor: '#b88b62' }],
     compute: (bars) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -1011,7 +1060,7 @@ export const INDICATOR_REGISTRY = {
     warmup: () => 1,
     formula: 'If Volume[t] > Volume[t-1]: PVI = PrevPVI + ((Close[t] - Close[t-1]) / Close[t-1]) * PrevPVI; Else PVI = PrevPVI',
     levels: [],
-    render: [{ key: 'pvi', type: 'line', title: 'PVI', defaultColor: '#38bdf8' }],
+    render: [{ key: 'pvi', type: 'line', title: 'PVI', defaultColor: '#c1a574' }],
     compute: (bars) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -1050,7 +1099,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.longPeriod,
     formula: '((ShortPeriod Volume SMA - LongPeriod Volume SMA) / LongPeriod Volume SMA) * 100',
     levels: [0],
-    render: [{ key: 'volumeOscillator', type: 'line', title: 'Volume Oscillator', defaultColor: '#a855f7' }],
+    render: [{ key: 'volumeOscillator', type: 'line', title: 'Volume Oscillator', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -1089,9 +1138,9 @@ export const INDICATOR_REGISTRY = {
     formula: 'EMA(Volume Force, Fast) - EMA(Volume Force, Slow); Signal = EMA(KVO, Signal)',
     levels: [0],
     render: [
-      { key: 'kvo', type: 'line', title: 'KVO', defaultColor: '#6366f1' },
+      { key: 'kvo', type: 'line', title: 'KVO', defaultColor: '#b69b6d' },
       { key: 'kvoSignal', type: 'line', title: 'Signal', defaultColor: '#e8b34e' },
-      { key: 'kvoHist', type: 'histogram', title: 'Histogram', defaultColor: '#2dd4bf' },
+      { key: 'kvoHist', type: 'histogram', title: 'Histogram', defaultColor: '#c6a66b' },
     ],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
@@ -1147,8 +1196,8 @@ export const INDICATOR_REGISTRY = {
           if (signalEma[signalIndex] != null) {
             kvoSignal[i] = signalEma[signalIndex];
             kvoHist[i] = kvoRaw[i] - signalEma[signalIndex];
-            signalIndex++;
           }
+          signalIndex++;
         }
       }
 
@@ -1184,7 +1233,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period + Math.round(Math.sqrt(p.period)),
     formula: 'WMA(2 · WMA(Close, N/2) - WMA(Close, N), sqrt(N))',
     levels: [],
-    render: [{ key: 'hma', type: 'line', title: 'HMA', defaultColor: '#a855f7' }],
+    render: [{ key: 'hma', type: 'line', title: 'HMA', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
       const halfN = Math.floor(p.period / 2);
@@ -1231,6 +1280,7 @@ export const INDICATOR_REGISTRY = {
     short: 'KC',
     group: 'overlay',
     pane: 'overlay',
+    band: ['upper', 'lower'],
     params: { period: 20, multiplier: 2, atrPeriod: 10 },
     paramDefs: [
       { key: 'period', name: 'EMA Period', type: 'number', min: 2, max: 200, default: 20 },
@@ -1242,9 +1292,9 @@ export const INDICATOR_REGISTRY = {
     formula: 'Middle = EMA(N); Bands = Middle ± (Multiplier · ATR)',
     levels: [],
     render: [
-      { key: 'upper', type: 'line', title: 'KC Upper', defaultColor: 'rgba(56, 189, 248, 0.4)', lineStyle: 2 },
-      { key: 'middle', type: 'line', title: 'KC Middle', defaultColor: '#38bdf8' },
-      { key: 'lower', type: 'line', title: 'KC Lower', defaultColor: 'rgba(56, 189, 248, 0.4)', lineStyle: 2 },
+      { key: 'upper', type: 'line', title: 'KC Upper', defaultColor: 'rgba(184, 178, 167, 0.4)', lineStyle: 2 },
+      { key: 'middle', type: 'line', title: 'KC Middle', defaultColor: '#c1a574' },
+      { key: 'lower', type: 'line', title: 'KC Lower', defaultColor: 'rgba(184, 178, 167, 0.4)', lineStyle: 2 },
     ],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
@@ -1276,6 +1326,7 @@ export const INDICATOR_REGISTRY = {
     short: 'DC',
     group: 'overlay',
     pane: 'overlay',
+    band: ['upper', 'lower'],
     params: { period: 20 },
     paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 2, max: 200, default: 20 }],
     needsVolume: false,
@@ -1369,9 +1420,9 @@ export const INDICATOR_REGISTRY = {
     render: [
       { key: 'p', type: 'line', title: 'P', defaultColor: '#e8b34e' },
       { key: 'r1', type: 'line', title: 'R1', defaultColor: '#fb7185', lineStyle: 2 },
-      { key: 's1', type: 'line', title: 'S1', defaultColor: '#2dd4bf', lineStyle: 2 },
+      { key: 's1', type: 'line', title: 'S1', defaultColor: '#c6a66b', lineStyle: 2 },
       { key: 'r2', type: 'line', title: 'R2', defaultColor: '#fb7185', lineStyle: 3 },
-      { key: 's2', type: 'line', title: 'S2', defaultColor: '#2dd4bf', lineStyle: 3 },
+      { key: 's2', type: 'line', title: 'S2', defaultColor: '#c6a66b', lineStyle: 3 },
     ],
     compute: (bars) => {
       const p = new Array(bars.length).fill(null);
@@ -1423,7 +1474,7 @@ export const INDICATOR_REGISTRY = {
     formula: 'StochRSI = (RSI - Min(RSI)) / (Max(RSI) - Min(RSI))',
     levels: [20, 80],
     render: [
-      { key: 'k', type: 'line', title: '%K', defaultColor: '#6366f1' },
+      { key: 'k', type: 'line', title: '%K', defaultColor: '#b69b6d' },
       { key: 'd', type: 'line', title: '%D', defaultColor: '#e8b34e' },
     ],
     compute: (bars, p) => {
@@ -1497,7 +1548,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.slow,
     formula: 'AO = SMA(MedianPrice, 5) - SMA(MedianPrice, 34)',
     levels: [0],
-    render: [{ key: 'ao', type: 'histogram', title: 'AO', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'ao', type: 'histogram', title: 'AO', defaultColor: '#c6a66b' }],
     compute: (bars, p) => {
       const medians = bars.map((b) => (b.high + b.low) / 2);
       const smaFast = calculateSMAValues(medians, p.fast);
@@ -1532,7 +1583,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Close[i] - Close[i-N]',
     levels: [0],
-    render: [{ key: 'mom', type: 'line', title: 'MOM', defaultColor: '#38bdf8' }],
+    render: [{ key: 'mom', type: 'line', title: 'MOM', defaultColor: '#c1a574' }],
     compute: (bars, p) => {
       const mom = new Array(bars.length).fill(null);
       for (let i = p.period; i < bars.length; i++) {
@@ -1597,7 +1648,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.p3,
     formula: '100 · (4 · Avg1 + 2 · Avg2 + Avg3) / (4 + 2 + 1) of Buying Pressure / True Range',
     levels: [30, 70],
-    render: [{ key: 'uo', type: 'line', title: 'UO', defaultColor: '#a855f7' }],
+    render: [{ key: 'uo', type: 'line', title: 'UO', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       const bp = new Array(bars.length).fill(0);
       const tr = new Array(bars.length).fill(0);
@@ -1647,7 +1698,7 @@ export const INDICATOR_REGISTRY = {
     formula: 'AroonUp = ((N - BarsSinceHH) / N) · 100; AroonDown = ((N - BarsSinceLL) / N) · 100',
     levels: [30, 70],
     render: [
-      { key: 'aroonUp', type: 'line', title: 'Aroon Up', defaultColor: '#2dd4bf' },
+      { key: 'aroonUp', type: 'line', title: 'Aroon Up', defaultColor: '#c6a66b' },
       { key: 'aroonDown', type: 'line', title: 'Aroon Down', defaultColor: '#fb7185' },
     ],
     compute: (bars, p) => {
@@ -1696,7 +1747,7 @@ export const INDICATOR_REGISTRY = {
     formula: '+VM = |High - PrevLow|; -VM = |Low - PrevHigh|; VI± = Sum(VM±, N) / Sum(TR, N)',
     levels: [1.0],
     render: [
-      { key: 'viPlus', type: 'line', title: 'VI+', defaultColor: '#2dd4bf' },
+      { key: 'viPlus', type: 'line', title: 'VI+', defaultColor: '#c6a66b' },
       { key: 'viMinus', type: 'line', title: 'VI-', defaultColor: '#fb7185' },
     ],
     compute: (bars, p) => {
@@ -1759,7 +1810,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: '%B = (Close - LowerBB) / (UpperBB - LowerBB)',
     levels: [0, 0.5, 1.0],
-    render: [{ key: 'pctB', type: 'line', title: '%B', defaultColor: '#6366f1' }],
+    render: [{ key: 'pctB', type: 'line', title: '%B', defaultColor: '#b69b6d' }],
     compute: (bars, p) => {
       const bb = INDICATOR_REGISTRY.bollinger.compute(bars, p);
       const pctB = new Array(bars.length).fill(null);
@@ -1793,7 +1844,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Bandwidth = ((UpperBB - LowerBB) / MiddleBB) · 100',
     levels: [],
-    render: [{ key: 'bandwidth', type: 'line', title: 'Bandwidth', defaultColor: '#a855f7' }],
+    render: [{ key: 'bandwidth', type: 'line', title: 'Bandwidth', defaultColor: '#a99a84' }],
     compute: (bars, p) => {
       const bb = INDICATOR_REGISTRY.bollinger.compute(bars, p);
       const bw = new Array(bars.length).fill(null);
@@ -1870,7 +1921,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period,
     formula: 'Sample Standard Deviation of Close over N periods',
     levels: [],
-    render: [{ key: 'std', type: 'line', title: 'StdDev', defaultColor: '#38bdf8' }],
+    render: [{ key: 'std', type: 'line', title: 'StdDev', defaultColor: '#c1a574' }],
     compute: (bars, p) => {
       const closes = bars.map((b) => b.close);
       const std = calculateStdDevValues(closes, p.period);
@@ -1896,7 +1947,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period + 1,
     formula: 'MFI = 100 - (100 / (1 + PosMoneyFlow / NegMoneyFlow))',
     levels: [20, 80],
-    render: [{ key: 'mfi', type: 'line', title: 'MFI', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'mfi', type: 'line', title: 'MFI', defaultColor: '#c6a66b' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -2028,7 +2079,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.period + 1,
     formula: 'EMA((Close[i] - Close[i-1]) · Volume, N)',
     levels: [0],
-    render: [{ key: 'fi', type: 'line', title: 'Force Index', defaultColor: '#6366f1' }],
+    render: [{ key: 'fi', type: 'line', title: 'Force Index', defaultColor: '#b69b6d' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -2059,7 +2110,7 @@ export const INDICATOR_REGISTRY = {
     warmup: (p) => p.slow,
     formula: 'EMA(A/D Line, 3) - EMA(A/D Line, 10)',
     levels: [0],
-    render: [{ key: 'cho', type: 'histogram', title: 'Chaikin Osc', defaultColor: '#2dd4bf' }],
+    render: [{ key: 'cho', type: 'histogram', title: 'Chaikin Osc', defaultColor: '#c6a66b' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -2091,273 +2142,11 @@ export const INDICATOR_REGISTRY = {
   // PREMIUM VOLUME-RANGE INDICATORS
   // ==========================================
 
-  vwap: {
-    id: 'vwap',
-    name: 'Volume Weighted Average Price',
-    short: 'VWAP',
-    group: 'volume',
-    pane: 'overlay',
-    params: {},
-    paramDefs: [],
-    needsVolume: true,
-    warmup: () => 1,
-    formula: 'Typical Price * Volume / Cumulative Volume',
-    levels: [],
-    render: [{ key: 'vwap', type: 'line', title: 'VWAP', defaultColor: '#ffb400', lineWidth: 3 }],
-    compute: (bars) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const vwap = new Array(bars.length).fill(null);
-      let cumulativeTypicalPriceVolume = 0;
-      let cumulativeVolume = 0;
 
-      for (let i = 0; i < bars.length; i++) {
-        const typicalPrice = (bars[i].high + bars[i].low + bars[i].close) / 3;
-        cumulativeTypicalPriceVolume += typicalPrice * (bars[i].volume || 0);
-        cumulativeVolume += bars[i].volume || 0;
-        vwap[i] = cumulativeVolume > 0 ? cumulativeTypicalPriceVolume / cumulativeVolume : null;
-      }
 
-      return {
-        vwap: bars.map((b, i) => ({ time: b.time, value: vwap[i] })),
-      };
-    },
-  },
 
-  pvt: {
-    id: 'pvt',
-    name: 'Price Volume Trend',
-    short: 'PVT',
-    group: 'volume',
-    pane: 'separate',
-    params: {},
-    paramDefs: [],
-    needsVolume: true,
-    warmup: () => 1,
-    formula: 'Cumulative Volume * ((Close - PrevClose) / PrevClose)',
-    levels: [0],
-    render: [{ key: 'pvt', type: 'line', title: 'PVT', defaultColor: '#06b6d4' }],
-    compute: (bars) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const pvt = new Array(bars.length).fill(0);
-      let currentPvt = 0;
 
-      for (let i = 1; i < bars.length; i++) {
-        const priceChangePct = bars[i].close > 0 && bars[i - 1].close > 0 ?
-          (bars[i].close - bars[i - 1].close) / bars[i - 1].close : 0;
-        currentPvt += (bars[i].volume || 0) * priceChangePct;
-        pvt[i] = currentPvt;
-      }
 
-      return {
-        pvt: bars.map((b, i) => ({ time: b.time, value: pvt[i] })),
-      };
-    },
-  },
-
-  nvi: {
-    id: 'nvi',
-    name: 'Negative Volume Index',
-    short: 'NVI',
-    group: 'volume',
-    pane: 'separate',
-    params: {},
-    paramDefs: [],
-    needsVolume: true,
-    warmup: () => 1,
-    formula: 'If Volume[t] < Volume[t-1]: NVI = PrevNVI + ((Close[t] - Close[t-1]) / Close[t-1]) * PrevNVI; Else NVI = PrevNVI',
-    levels: [],
-    render: [{ key: 'nvi', type: 'line', title: 'NVI', defaultColor: '#fb7185' }],
-    compute: (bars) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const nvi = new Array(bars.length).fill(1000); // Start at 1000 as per tradition
-      nvi[0] = 1000;
-
-      for (let i = 1; i < bars.length; i++) {
-        if (bars[i].volume && bars[i - 1].volume && bars[i].volume < bars[i - 1].volume) {
-          const priceChangePct = bars[i - 1].close > 0 ?
-            (bars[i].close - bars[i - 1].close) / bars[i - 1].close : 0;
-          nvi[i] = nvi[i - 1] + (priceChangePct * nvi[i - 1]);
-        } else {
-          nvi[i] = nvi[i - 1];
-        }
-      }
-
-      return {
-        nvi: bars.map((b, i) => ({ time: b.time, value: nvi[i] })),
-      };
-    },
-  },
-
-  pvi: {
-    id: 'pvi',
-    name: 'Positive Volume Index',
-    short: 'PVI',
-    group: 'volume',
-    pane: 'separate',
-    params: {},
-    paramDefs: [],
-    needsVolume: true,
-    warmup: () => 1,
-    formula: 'If Volume[t] > Volume[t-1]: PVI = PrevPVI + ((Close[t] - Close[t-1]) / Close[t-1]) * PrevPVI; Else PVI = PrevPVI',
-    levels: [],
-    render: [{ key: 'pvi', type: 'line', title: 'PVI', defaultColor: '#38bdf8' }],
-    compute: (bars) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const pvi = new Array(bars.length).fill(1000); // Start at 1000 as per tradition
-      pvi[0] = 1000;
-
-      for (let i = 1; i < bars.length; i++) {
-        if (bars[i].volume && bars[i - 1].volume && bars[i].volume > bars[i - 1].volume) {
-          const priceChangePct = bars[i - 1].close > 0 ?
-            (bars[i].close - bars[i - 1].close) / bars[i - 1].close : 0;
-          pvi[i] = pvi[i - 1] + (priceChangePct * pvi[i - 1]);
-        } else {
-          pvi[i] = pvi[i - 1];
-        }
-      }
-
-      return {
-        pvi: bars.map((b, i) => ({ time: b.time, value: pvi[i] })),
-      };
-    },
-  },
-
-  volume_oscillator: {
-    id: 'volume_oscillator',
-    name: 'Volume Oscillator',
-    short: 'Vol OSC',
-    group: 'volume',
-    pane: 'separate',
-    params: { shortPeriod: 12, longPeriod: 26 },
-    paramDefs: [
-      { key: 'shortPeriod', name: 'Short Period', type: 'number', min: 2, max: 50, default: 12 },
-      { key: 'longPeriod', name: 'Long Period', type: 'number', min: 5, max: 100, default: 26 },
-    ],
-    needsVolume: true,
-    warmup: (p) => p.longPeriod,
-    formula: '((ShortPeriod Volume SMA - LongPeriod Volume SMA) / LongPeriod Volume SMA) * 100',
-    levels: [0],
-    render: [{ key: 'volumeOscillator', type: 'line', title: 'Volume Oscillator', defaultColor: '#a855f7' }],
-    compute: (bars, p) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const volumes = bars.map((b) => b.volume || 0);
-      const shortSma = calculateSMAValues(volumes, p.shortPeriod);
-      const longSma = calculateSMAValues(volumes, p.longPeriod);
-      const oscillator = new Array(bars.length).fill(null);
-
-      for (let i = 0; i < bars.length; i++) {
-        if (shortSma[i] != null && longSma[i] != null && longSma[i] !== 0) {
-          oscillator[i] = ((shortSma[i] - longSma[i]) / longSma[i]) * 100;
-        }
-      }
-
-      return {
-        volumeOscillator: bars.map((b, i) => ({ time: b.time, value: oscillator[i] })),
-      };
-    },
-  },
-
-  klinger_oscillator: {
-    id: 'klinger_oscillator',
-    name: 'Klinger Volume Oscillator',
-    short: 'KVO',
-    group: 'volume',
-    pane: 'separate',
-    params: { fastPeriod: 34, slowPeriod: 55, signalPeriod: 13 },
-    paramDefs: [
-      { key: 'fastPeriod', name: 'Fast EMA Period', type: 'number', min: 2, max: 100, default: 34 },
-      { key: 'slowPeriod', name: 'Slow EMA Period', type: 'number', min: 2, max: 100, default: 55 },
-      { key: 'signalPeriod', name: 'Signal Period', type: 'number', min: 1, max: 50, default: 13 },
-    ],
-    needsVolume: true,
-    warmup: (p) => p.slowPeriod + p.signalPeriod,
-    formula: 'EMA(Volume Force, Fast) - EMA(Volume Force, Slow); Signal = EMA(KVO, Signal)',
-    levels: [0],
-    render: [
-      { key: 'kvo', type: 'line', title: 'KVO', defaultColor: '#6366f1' },
-      { key: 'kvoSignal', type: 'line', title: 'Signal', defaultColor: '#e8b34e' },
-      { key: 'kvoHist', type: 'histogram', title: 'Histogram', defaultColor: '#2dd4bf' },
-    ],
-    compute: (bars, p) => {
-      if (!hasValidVolume(bars)) {
-        return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
-      }
-      const typicalPrice = bars.map((b) => (b.high + b.low + b.close) / 3);
-      const volume = bars.map((b) => b.volume || 0);
-      const trend = new Array(bars.length).fill(0);
-      const volumeForce = new Array(bars.length).fill(0);
-      const kvo = new Array(bars.length).fill(null);
-      const kvoSignal = new Array(bars.length).fill(null);
-      const kvoHist = new Array(bars.length).fill(null);
-
-      // Calculate trend
-      for (let i = 1; i < bars.length; i++) {
-        if (typicalPrice[i] > typicalPrice[i - 1]) {
-          trend[i] = 1;
-        } else if (typicalPrice[i] < typicalPrice[i - 1]) {
-          trend[i] = -1;
-        } else {
-          trend[i] = trend[i - 1];
-        }
-      }
-
-      // Calculate volume force: volume * abs(2 * ((typicalPrice - low) / (high - low) - 0.5)) * trend
-      for (let i = 0; i < bars.length; i++) {
-        const highLowRange = bars[i].high - bars[i].low;
-        if (highLowRange !== 0) {
-          const cm = ((typicalPrice[i] - bars[i].low) / highLowRange - 0.5) * 2;
-          volumeForce[i] = volume[i] * Math.abs(cm) * trend[i];
-        } else {
-          volumeForce[i] = 0;
-        }
-      }
-
-      // Calculate EMAs
-      const fastEma = calculateEMAValues(volumeForce, p.fastPeriod);
-      const slowEma = calculateEMAValues(volumeForce, p.slowPeriod);
-      const kvoRaw = new Array(bars.length).fill(null);
-
-      for (let i = 0; i < bars.length; i++) {
-        if (fastEma[i] != null && slowEma[i] != null) {
-          kvoRaw[i] = fastEma[i] - slowEma[i];
-        }
-      }
-
-      const signalEma = calculateEMAValues(kvoRaw.filter(v => v != null), p.signalPeriod);
-      let signalIndex = 0;
-
-      for (let i = 0; i < bars.length; i++) {
-        if (kvoRaw[i] != null) {
-          kvo[i] = kvoRaw[i];
-          if (signalEma[signalIndex] != null) {
-            kvoSignal[i] = signalEma[signalIndex];
-            kvoHist[i] = kvoRaw[i] - signalEma[signalIndex];
-            signalIndex++;
-          }
-        }
-      }
-
-      return {
-        kvo: bars.map((b, i) => ({ time: b.time, value: kvo[i] })),
-        kvoSignal: bars.map((b, i) => ({ time: b.time, value: kvoSignal[i] })),
-        kvoHist: bars.map((b, i) => ({
-          time: b.time,
-          value: kvoHist[i],
-          color: (kvoHist[i] || 0) >= 0 ? '#3ecf8e' : '#f0655a',
-        })),
-      };
-    },
-  },
 
   // ==========================================
   // PREMIUM INDICATORS
@@ -2369,6 +2158,7 @@ export const INDICATOR_REGISTRY = {
     short: 'Ichimoku',
     group: 'overlay',
     pane: 'overlay',
+    band: ['leadingSpanA', 'leadingSpanB'],
     params: { conversionPeriod: 9, basePeriod: 26, laggingPeriod: 52, displacement: 26 },
     paramDefs: [
       { key: 'conversionPeriod', name: 'Conversion Line Period', type: 'number', min: 1, max: 100, default: 9 },
@@ -2377,8 +2167,8 @@ export const INDICATOR_REGISTRY = {
       { key: 'displacement', name: 'Displacement', type: 'number', min: 1, max: 100, default: 26 },
     ],
     needsVolume: false,
-    warmup: (p) => p.laggingPeriod + p.displacement,
-    formula: 'Conversion Line = (Highest High + Lowest Low)/2 for Conversion Period; Base Line = (Highest High + Lowest Low)/2 for Base Period; Leading Span A = (Conversion Line + Base Line)/2; Leading Span B = (Highest High + Lowest Low)/2 for Lagging Period; Lagging Span = Close plotted Displacement periods behind',
+    warmup: (p) => Math.max(p.conversionPeriod, p.basePeriod, p.laggingPeriod) + p.displacement,
+    formula: 'Conversion and base are high–low midpoints. Span A averages them, Span B is the long midpoint, and both shift forward. Close shifts backward. All plots stop at the loaded dates.',
     levels: [],
     render: [
       { key: 'conversionLine', type: 'line', title: 'Conversion Line', defaultColor: '#ff6b6b' },
@@ -2414,29 +2204,21 @@ export const INDICATOR_REGISTRY = {
         baseLine[i] = (hh + ll) / 2;
       }
 
-      for (let i = p.laggingPeriod - 1; i < bars.length; i++) {
+      for (let i = p.laggingPeriod - 1; i + p.displacement < bars.length; i++) {
         let hh = -Infinity;
         let ll = Infinity;
         for (let j = 0; j < p.laggingPeriod; j++) {
           hh = Math.max(hh, bars[i - j].high);
           ll = Math.min(ll, bars[i - j].low);
         }
-        leadingSpanB[i] = (hh + ll) / 2;
+        leadingSpanB[i + p.displacement] = (hh + ll) / 2;
       }
 
-      for (let i = 0; i < bars.length; i++) {
+      for (let i = 0; i + p.displacement < bars.length; i++) {
         if (conversionLine[i] != null && baseLine[i] != null) {
-          leadingSpanA[i] = (conversionLine[i] + baseLine[i]) / 2;
+          leadingSpanA[i + p.displacement] = (conversionLine[i] + baseLine[i]) / 2;
         }
-      }
-
-      for (let i = p.displacement; i < bars.length; i++) {
-        if (leadingSpanB[i - p.displacement] != null) {
-          leadingSpanB[i] = leadingSpanB[i - p.displacement];
-        }
-        if (laggingSpan[i - p.displacement] != null) {
-          laggingSpan[i] = bars[i - p.displacement].close;
-        }
+        laggingSpan[i] = bars[i + p.displacement].close;
       }
 
       return {
@@ -2457,8 +2239,8 @@ export const INDICATOR_REGISTRY = {
     pane: 'overlay',
     params: { swingHigh: 0, swingLow: 0 },
     paramDefs: [
-      { key: 'swingHigh', name: 'Swing High Price', type: 'number', min: 0.01, default: 0 },
-      { key: 'swingLow', name: 'Swing Low Price', type: 'number', min: 0.01, default: 0 },
+      { key: 'swingHigh', name: 'Swing high (0 = auto)', type: 'number', min: 0, max: 1e9, step: 0.01, default: 0 },
+      { key: 'swingLow', name: 'Swing low (0 = auto)', type: 'number', min: 0, max: 1e9, step: 0.01, default: 0 },
     ],
     needsVolume: false,
     warmup: () => 1,
@@ -2466,12 +2248,12 @@ export const INDICATOR_REGISTRY = {
     levels: [0.236, 0.382, 0.5, 0.618, 0.786],
     render: [
       { key: 'level0', type: 'line', title: '0%', defaultColor: '#6c757d', lineStyle: 3 },
-      { key: 'level236', type: 'line', title: '23.6%', defaultColor: '#fd7e14', lineStyle: 3 },
-      { key: 'level382', type: 'line', title: '38.2%', defaultColor: '#ffc107', lineStyle: 3 },
-      { key: 'level50', type: 'line', title: '50%', defaultColor: '#28a745', lineStyle: 3 },
-      { key: 'level618', type: 'line', title: '61.8%', defaultColor: '#17a2b8', lineStyle: 3 },
-      { key: 'level786', type: 'line', title: '78.6%', defaultColor: '#6f42c1', lineStyle: 3 },
-      { key: 'level100', type: 'line', title: '100%', defaultColor: '#dc3545', lineStyle: 3 },
+      { key: 'level0.236', type: 'line', title: '23.6%', defaultColor: '#fd7e14', lineStyle: 3 },
+      { key: 'level0.382', type: 'line', title: '38.2%', defaultColor: '#ffc107', lineStyle: 3 },
+      { key: 'level0.5', type: 'line', title: '50%', defaultColor: '#28a745', lineStyle: 3 },
+      { key: 'level0.618', type: 'line', title: '61.8%', defaultColor: '#17a2b8', lineStyle: 3 },
+      { key: 'level0.786', type: 'line', title: '78.6%', defaultColor: '#6f42c1', lineStyle: 3 },
+      { key: 'level1', type: 'line', title: '100%', defaultColor: '#dc3545', lineStyle: 3 },
     ],
     compute: (bars, p) => {
       // If swing points are not provided, calculate from recent data
@@ -2511,9 +2293,9 @@ export const INDICATOR_REGISTRY = {
     ],
     needsVolume: true,
     warmup: () => 1,
-    formula: 'Volume distribution across price levels',
+    formula: 'Assigns each bar’s volume to its high–low midpoint across the loaded history. Shows the most active bin and its surrounding value area.',
     levels: [],
-    render: [{ key: 'profile', type: 'histogram', title: 'Volume Profile', defaultColor: 'rgba(108, 91, 123, 0.5)' }],
+    render: [{ key: 'profile', type: 'profile', title: 'Volume Profile' }],
     compute: (bars, p) => {
       if (!hasValidVolume(bars)) {
         return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
@@ -2528,6 +2310,11 @@ export const INDICATOR_REGISTRY = {
         minPrice = Math.min(minPrice, bar.low);
       }
 
+      if (maxPrice === minPrice) {
+        const pad = Math.max(Math.abs(minPrice) * 0.0001, 0.000001);
+        minPrice -= pad;
+        maxPrice += pad;
+      }
       const priceRange = maxPrice - minPrice;
       const rowHeight = priceRange / p.rows;
 
@@ -2537,11 +2324,10 @@ export const INDICATOR_REGISTRY = {
       // Distribute volume across price levels
       for (const bar of bars) {
         // Distribute volume across the bar's price range
-        const barPriceRange = bar.high - bar.low;
         const barMidPrice = (bar.high + bar.low) / 2;
 
         // Simple approach: allocate volume to the row containing the mid price
-        const rowIndex = Math.floor((barMidPrice - minPrice) / rowHeight);
+        const rowIndex = Math.min(p.rows - 1, Math.floor((barMidPrice - minPrice) / rowHeight));
         if (rowIndex >= 0 && rowIndex < p.rows) {
           volumeProfile[rowIndex] += bar.volume || 0;
         }
@@ -2617,7 +2403,7 @@ export const INDICATOR_REGISTRY = {
     formula: 'Linear Regression: y = mx + b; Upper/Lower Channel = Regression ± (Standard Deviation × Multiplier)',
     levels: [],
     render: [
-      { key: 'regressionLine', type: 'line', title: 'Regression Line', defaultColor: '#6366f1' },
+      { key: 'regressionLine', type: 'line', title: 'Regression Line', defaultColor: '#b69b6d' },
       { key: 'upperChannel', type: 'line', title: 'Upper Channel', defaultColor: '#28a745', lineStyle: 2 },
       { key: 'lowerChannel', type: 'line', title: 'Lower Channel', defaultColor: '#dc3545', lineStyle: 2 },
     ],
@@ -2688,7 +2474,7 @@ export const INDICATOR_REGISTRY = {
     formula: 'Standard Error Bands: Linear Regression ± (Standard Error × Multiplier)',
     levels: [],
     render: [
-      { key: 'regressionLine', type: 'line', title: 'Regression Line', defaultColor: '#6366f1' },
+      { key: 'regressionLine', type: 'line', title: 'Regression Line', defaultColor: '#b69b6d' },
       { key: 'upperBand', type: 'line', title: 'Upper Band', defaultColor: '#20c997', lineStyle: 2 },
       { key: 'lowerBand', type: 'line', title: 'Lower Band', defaultColor: '#fd7e14', lineStyle: 2 },
     ],
@@ -2742,7 +2528,455 @@ export const INDICATOR_REGISTRY = {
       };
     },
   },
+  dema: {
+    id: 'dema', name: 'Double Exponential Moving Average', short: 'DEMA', advanced: true,
+    group: 'overlay', pane: 'overlay',
+    params: { period: 20 },
+    paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 1, max: 200, default: 20 }],
+    warmup: ({ period }) => 2 * (period - 1) + 1,
+    formula: '2 × EMA(close) − EMA(EMA(close))',
+    render: [{ key: 'dema', type: 'line', title: 'DEMA' }],
+    compute(bars, { period }) {
+      const closes = bars.map(({ close }) => close);
+      const [first, second] = cascadedEMA(closes, period, 2);
+      return { dema: toPoints(bars, closes.map((close, i) =>
+        period === 1 ? close : second[i] == null ? null : 2 * first[i] - second[i])) };
+    },
+  },
+
+  tema: {
+    id: 'tema', name: 'Triple Exponential Moving Average', short: 'TEMA', advanced: true,
+    group: 'overlay', pane: 'overlay',
+    params: { period: 20 },
+    paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 1, max: 200, default: 20 }],
+    warmup: ({ period }) => 3 * (period - 1) + 1,
+    formula: '3 × EMA₁ − 3 × EMA₂ + EMA₃, with each EMA smoothing the previous stage',
+    render: [{ key: 'tema', type: 'line', title: 'TEMA' }],
+    compute(bars, { period }) {
+      const closes = bars.map(({ close }) => close);
+      const [first, second, third] = cascadedEMA(closes, period, 3);
+      return { tema: toPoints(bars, closes.map((close, i) =>
+        period === 1 ? close : third[i] == null ? null : 3 * (first[i] - second[i]) + third[i])) };
+    },
+  },
+
+  kama: {
+    id: 'kama', name: 'Kaufman Adaptive Moving Average', short: 'KAMA', advanced: true,
+    group: 'overlay', pane: 'overlay',
+    params: { period: 10, fast: 2, slow: 30 },
+    paramDefs: [
+      { key: 'period', name: 'Efficiency period', type: 'number', min: 2, max: 200, default: 10 },
+      { key: 'fast', name: 'Fast period', type: 'number', min: 1, max: 100, default: 2 },
+      { key: 'slow', name: 'Slow period', type: 'number', min: 2, max: 200, default: 30 },
+    ],
+    warmup: ({ period }) => period + 1,
+    availability: (_bars, { fast, slow }) => fast >= slow ? 'Fast period must be shorter than slow period' : '',
+    formula: 'Smooth close using [efficiency ratio × (fast α − slow α) + slow α]². Efficiency ratio is net change ÷ total movement.',
+    render: [{ key: 'kama', type: 'line', title: 'KAMA' }],
+    compute(bars, { period, fast, slow }) {
+      const closes = bars.map(({ close }) => close);
+      const movement = closes.map((close, i) => i ? Math.abs(close - closes[i - 1]) : 0);
+      const slowAlpha = 2 / (slow + 1);
+      const alphaRange = 2 / (fast + 1) - slowAlpha;
+      let previous = closes[period - 1];
+      let total = movement.slice(0, period).reduce((sum, step) => sum + step, 0);
+      return { kama: toPoints(bars, closes.map((close, i) => {
+        if (i < period) return null;
+        total += movement[i] - movement[i - period];
+        const efficiency = total > 0 ? Math.min(1, Math.abs(close - closes[i - period]) / total) : 0;
+        const weight = (slowAlpha + efficiency * alphaRange) ** 2;
+        previous += weight * (close - previous);
+        return previous;
+      })) };
+    },
+  },
+
+  chandelier_exit: {
+    id: 'chandelier_exit', name: 'Chandelier Exit', short: 'CE', advanced: true,
+    group: 'overlay', pane: 'overlay',
+    params: { period: 22, multiplier: 3 },
+    paramDefs: [
+      { key: 'period', name: 'Lookback and ATR period', type: 'number', min: 2, max: 200, default: 22 },
+      { key: 'multiplier', name: 'ATR multiplier', type: 'number', min: 0.1, max: 20, step: 0.1, default: 3 },
+    ],
+    warmup: ({ period }) => period,
+    formula: 'Rolling high − ATR × multiplier and rolling low + ATR × multiplier',
+    render: [
+      { key: 'long', type: 'line', title: 'Long level', defaultColor: '#eac47a' },
+      { key: 'short', type: 'line', title: 'Short level', defaultColor: '#a99a84', lineStyle: 2 },
+    ],
+    compute(bars, { period, multiplier }) {
+      const atr = calculateWilderValues(calculateTrueRange(bars), period);
+      const long = Array(bars.length).fill(null);
+      const short = Array(bars.length).fill(null);
+      for (let i = period - 1; i < bars.length; i++) {
+        let high = -Infinity;
+        let low = Infinity;
+        for (let j = i - period + 1; j <= i; j++) {
+          high = Math.max(high, bars[j].high);
+          low = Math.min(low, bars[j].low);
+        }
+        long[i] = high - atr[i] * multiplier;
+        short[i] = low + atr[i] * multiplier;
+      }
+      return { long: toPoints(bars, long), short: toPoints(bars, short) };
+    },
+  },
+
+  anchored_vwap: {
+    id: 'anchored_vwap', name: 'Anchored VWAP', short: 'AVWAP', advanced: true,
+    group: 'volume', pane: 'overlay',
+    params: { anchorDate: '' },
+    paramDefs: [{ key: 'anchorDate', name: 'Anchor date (UTC)', type: 'date', default: '' }],
+    needsVolume: true,
+    warmup: () => 1,
+    availability(bars, { anchorDate }) {
+      const boundary = dateBoundary(anchorDate);
+      if (candleTimestamp(bars.at(-1).time) < boundary) return 'Anchor date is after the loaded history';
+      if (candleTimestamp(bars[0].time) >= boundary + 86400 && anchorDate) {
+        return 'Anchor date is before the loaded history';
+      }
+      if (!bars.some(({ time, volume }) => candleTimestamp(time) >= boundary && Number.isFinite(volume) && volume > 0)) {
+        return 'Volume data unavailable from the anchor date';
+      }
+      return '';
+    },
+    formula: 'Cumulative sum of typical price × volume ÷ cumulative volume from the UTC anchor date. Blank uses the first loaded bar.',
+    render: [{ key: 'vwap', type: 'line', title: 'Anchored VWAP', lineWidth: 2 }],
+    compute(bars, { anchorDate }) {
+      const boundary = dateBoundary(anchorDate);
+      let weighted = 0;
+      let totalVolume = 0;
+      return { vwap: bars.map(({ time, high, low, close, volume }) => {
+        if (!(candleTimestamp(time) >= boundary)) return { time, value: null };
+        if (Number.isFinite(volume) && volume > 0) {
+          weighted += ((high + low + close) / 3) * volume;
+          totalVolume += volume;
+        }
+        return { time, value: totalVolume > 0 ? weighted / totalVolume : null };
+      }) };
+    },
+  },
+
+  ppo: {
+    id: 'ppo', name: 'Percentage Price Oscillator', short: 'PPO', advanced: true,
+    group: 'momentum', pane: 'separate',
+    params: { fast: 12, slow: 26, signal: 9 },
+    paramDefs: [
+      { key: 'fast', name: 'Fast EMA period', type: 'number', min: 1, max: 100, default: 12 },
+      { key: 'slow', name: 'Slow EMA period', type: 'number', min: 2, max: 200, default: 26 },
+      { key: 'signal', name: 'Signal EMA period', type: 'number', min: 1, max: 100, default: 9 },
+    ],
+    warmup: ({ fast, slow }) => Math.max(fast, slow),
+    availability: (_bars, { fast, slow }) => fast >= slow ? 'Fast period must be shorter than slow period' : '',
+    formula: '100 × (fast EMA − slow EMA) ÷ slow EMA; signal is EMA(PPO); histogram is PPO − signal.',
+    levels: [0],
+    unit: '%',
+    render: [
+      { key: 'hist', type: 'histogram', title: 'Histogram' },
+      { key: 'ppo', type: 'line', title: 'PPO', defaultColor: '#eac47a' },
+      { key: 'signal', type: 'line', title: 'Signal', defaultColor: '#a99a84' },
+    ],
+    compute(bars, { fast, slow, signal }) {
+      const closes = bars.map(({ close }) => close);
+      const fastEma = calculateEMAValues(closes, fast);
+      const slowEma = calculateEMAValues(closes, slow);
+      const ppo = closes.map((_, i) => slowEma[i] && fastEma[i] != null
+        ? 100 * (fastEma[i] - slowEma[i]) / slowEma[i] : null);
+      let count = 0;
+      let average = 0;
+      const alpha = 2 / (signal + 1);
+      const signalValues = ppo.map((value) => {
+        if (value == null) {
+          count = 0;
+          return null;
+        }
+        average = count ? average + alpha * (value - average) : value;
+        count++;
+        return count >= signal ? average : null;
+      });
+      return {
+        ppo: toPoints(bars, ppo),
+        signal: toPoints(bars, signalValues),
+        hist: toPoints(bars, ppo.map((value, i) => signalValues[i] == null ? null : value - signalValues[i])),
+      };
+    },
+  },
+
+  vwma: {
+    id: 'vwma', name: 'Volume Weighted Moving Average', short: 'VWMA', advanced: true,
+    group: 'moving_averages', pane: 'overlay',
+    params: { period: 20 },
+    paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 1, max: 300, default: 20 }],
+    needsVolume: true,
+    warmup: ({ period }) => period,
+    formula: 'VWMA = Sum(Close × Volume, N) / Sum(Volume, N)',
+    levels: [],
+    render: [{ key: 'vwma', type: 'line', title: 'VWMA', defaultColor: '#fbbf24' }],
+    compute(bars, { period }) {
+      if (!hasValidVolume(bars)) return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
+      const values = bars.map((_, i) => {
+        if (i < period - 1) return null;
+        let weighted = 0;
+        let volume = 0;
+        for (let j = i - period + 1; j <= i; j++) {
+          const barVolume = Number(bars[j].volume) || 0;
+          weighted += bars[j].close * barVolume;
+          volume += barVolume;
+        }
+        return volume > 0 ? weighted / volume : null;
+      });
+      return { vwma: toPoints(bars, values) };
+    },
+  },
+
+  relative_volume: {
+    id: 'relative_volume', name: 'Relative Volume', short: 'RVOL', advanced: true,
+    group: 'volume', pane: 'separate',
+    params: { period: 20 },
+    paramDefs: [{ key: 'period', name: 'Average volume period', type: 'number', min: 2, max: 300, default: 20 }],
+    needsVolume: true,
+    warmup: ({ period }) => period,
+    formula: 'Relative Volume = Volume / SMA(Volume, N); 1.0 equals the lookback average.',
+    levels: [1],
+    render: [{ key: 'relativeVolume', type: 'histogram', title: 'Relative Volume', defaultColor: '#c1a574' }],
+    compute(bars, { period }) {
+      if (!hasValidVolume(bars)) return { unavailable: true, reason: 'Volume data unavailable for this instrument' };
+      const volumes = bars.map(({ volume }) => Number(volume) || 0);
+      const average = calculateSMAValues(volumes, period);
+      return { relativeVolume: toPoints(bars, volumes.map((volume, i) => average[i] > 0 ? volume / average[i] : null)) };
+    },
+  },
+
+  elder_ray: {
+    id: 'elder_ray', name: 'Elder-Ray Index', short: 'Elder-Ray', advanced: true,
+    group: 'momentum', pane: 'separate',
+    params: { period: 13 },
+    paramDefs: [{ key: 'period', name: 'EMA period', type: 'number', min: 2, max: 300, default: 13 }],
+    warmup: ({ period }) => period,
+    formula: 'Bull Power = High − EMA(Close, N); Bear Power = Low − EMA(Close, N).',
+    levels: [0],
+    render: [
+      { key: 'bullPower', type: 'histogram', title: 'Bull Power', defaultColor: '#10b981' },
+      { key: 'bearPower', type: 'histogram', title: 'Bear Power', defaultColor: '#f43f5e' },
+    ],
+    compute(bars, { period }) {
+      const ema = calculateEMAValues(bars.map(({ close }) => close), period);
+      return {
+        bullPower: toPoints(bars, bars.map(({ high }, i) => ema[i] == null ? null : high - ema[i])),
+        bearPower: toPoints(bars, bars.map(({ low }, i) => ema[i] == null ? null : low - ema[i])),
+      };
+    },
+  },
+
+  chande_momentum: {
+    id: 'chande_momentum', name: 'Chande Momentum Oscillator', short: 'CMO', advanced: true,
+    group: 'momentum', pane: 'separate',
+    params: { period: 20 },
+    paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 2, max: 300, default: 20 }],
+    warmup: ({ period }) => period + 1,
+    formula: '100 × (Sum of gains − Sum of losses) / (Sum of gains + Sum of losses).',
+    levels: [-50, 0, 50],
+    render: [{ key: 'cmo', type: 'line', title: 'CMO', defaultColor: '#fb7185' }],
+    compute(bars, { period }) {
+      const values = bars.map((_, i) => {
+        if (i < period) return null;
+        let gains = 0;
+        let losses = 0;
+        for (let j = i - period + 1; j <= i; j++) {
+          const change = bars[j].close - bars[j - 1].close;
+          if (change > 0) gains += change;
+          else losses -= change;
+        }
+        const total = gains + losses;
+        return total > 0 ? 100 * (gains - losses) / total : null;
+      });
+      return { cmo: toPoints(bars, values) };
+    },
+  },
+
+  true_strength_index: {
+    id: 'true_strength_index', name: 'True Strength Index', short: 'TSI', advanced: true,
+    group: 'momentum', pane: 'separate',
+    params: { long: 25, short: 13, signal: 7 },
+    paramDefs: [
+      { key: 'long', name: 'Long EMA', type: 'number', min: 2, max: 300, default: 25 },
+      { key: 'short', name: 'Short EMA', type: 'number', min: 2, max: 200, default: 13 },
+      { key: 'signal', name: 'Signal EMA', type: 'number', min: 1, max: 100, default: 7 },
+    ],
+    warmup: ({ long, short, signal }) => long + short + signal - 1,
+    formula: '100 × EMA(EMA(price change, long), short) / EMA(EMA(abs(price change), long), short); signal is EMA(TSI).',
+    levels: [0],
+    render: [
+      { key: 'tsi', type: 'line', title: 'TSI', defaultColor: '#eac47a' },
+      { key: 'signal', type: 'line', title: 'Signal', defaultColor: '#fbbf24' },
+      { key: 'hist', type: 'histogram', title: 'Difference' },
+    ],
+    compute(bars, { long, short, signal }) {
+      const change = bars.map((bar, i) => i ? bar.close - bars[i - 1].close : null);
+      const numerator = smoothAvailableEMA(smoothAvailableEMA(change, long), short);
+      const denominator = smoothAvailableEMA(smoothAvailableEMA(change.map((value) => Number.isFinite(value) ? Math.abs(value) : null), long), short);
+      const tsi = numerator.map((value, i) => Number.isFinite(value) && denominator[i] > 0 ? 100 * value / denominator[i] : null);
+      const signalLine = smoothAvailableEMA(tsi, signal);
+      return {
+        tsi: toPoints(bars, tsi),
+        signal: toPoints(bars, signalLine),
+        hist: toPoints(bars, tsi.map((value, i) => Number.isFinite(value) && Number.isFinite(signalLine[i]) ? value - signalLine[i] : null)),
+      };
+    },
+  },
+
+  know_sure_thing: {
+    id: 'know_sure_thing', name: 'Know Sure Thing', short: 'KST', advanced: true,
+    group: 'momentum', pane: 'separate',
+    params: { roc1: 10, roc2: 15, roc3: 20, roc4: 30, smooth1: 10, smooth2: 10, smooth3: 10, smooth4: 15, signal: 9 },
+    paramDefs: [
+      { key: 'roc1', name: 'ROC 1 period', type: 'number', min: 1, max: 300, default: 10 },
+      { key: 'roc2', name: 'ROC 2 period', type: 'number', min: 1, max: 300, default: 15 },
+      { key: 'roc3', name: 'ROC 3 period', type: 'number', min: 1, max: 300, default: 20 },
+      { key: 'roc4', name: 'ROC 4 period', type: 'number', min: 1, max: 300, default: 30 },
+      { key: 'smooth1', name: 'ROC 1 smoothing', type: 'number', min: 1, max: 300, default: 10 },
+      { key: 'smooth2', name: 'ROC 2 smoothing', type: 'number', min: 1, max: 300, default: 10 },
+      { key: 'smooth3', name: 'ROC 3 smoothing', type: 'number', min: 1, max: 300, default: 10 },
+      { key: 'smooth4', name: 'ROC 4 smoothing', type: 'number', min: 1, max: 300, default: 15 },
+      { key: 'signal', name: 'Signal smoothing', type: 'number', min: 1, max: 300, default: 9 },
+    ],
+    warmup: (p) => Math.max(p.roc1 + p.smooth1, p.roc2 + p.smooth2, p.roc3 + p.smooth3, p.roc4 + p.smooth4) + p.signal - 1,
+    formula: 'KST = 1×SMA(ROC1) + 2×SMA(ROC2) + 3×SMA(ROC3) + 4×SMA(ROC4); signal is SMA(KST).',
+    levels: [0],
+    render: [
+      { key: 'kst', type: 'line', title: 'KST', defaultColor: '#a78bfa' },
+      { key: 'signal', type: 'line', title: 'Signal', defaultColor: '#fbbf24' },
+      { key: 'hist', type: 'histogram', title: 'Difference' },
+    ],
+    compute(bars, p) {
+      const periods = [p.roc1, p.roc2, p.roc3, p.roc4];
+      const smoothings = [p.smooth1, p.smooth2, p.smooth3, p.smooth4];
+      const weights = [1, 2, 3, 4];
+      const close = bars.map(({ close }) => close);
+      const components = periods.map((period, component) => {
+        const roc = close.map((value, i) => i < period || close[i - period] === 0
+          ? null : 100 * (value / close[i - period] - 1));
+        return smoothAvailableSMA(roc, smoothings[component]);
+      });
+      const kst = bars.map((_, i) => components.every((component) => Number.isFinite(component[i]))
+        ? components.reduce((sum, component, componentIndex) => sum + component[i] * weights[componentIndex], 0)
+        : null);
+      const signalLine = smoothAvailableSMA(kst, p.signal);
+      return {
+        kst: toPoints(bars, kst),
+        signal: toPoints(bars, signalLine),
+        hist: toPoints(bars, kst.map((value, i) => Number.isFinite(value) && Number.isFinite(signalLine[i]) ? value - signalLine[i] : null)),
+      };
+    },
+  },
+
+  choppiness_index: {
+    id: 'choppiness_index', name: 'Choppiness Index', short: 'CHOP', advanced: true,
+    group: 'volatility', pane: 'separate',
+    params: { period: 14 },
+    paramDefs: [{ key: 'period', name: 'Period', type: 'number', min: 2, max: 300, default: 14 }],
+    warmup: ({ period }) => period,
+    formula: '100 × log10(Sum(True Range, N) / (Highest High − Lowest Low, N)) / log10(N).',
+    levels: [38.2, 61.8],
+    render: [{ key: 'choppiness', type: 'line', title: 'Choppiness', defaultColor: '#c084fc' }],
+    compute(bars, { period }) {
+      const trueRange = calculateTrueRange(bars);
+      const values = bars.map((_, i) => {
+        if (i < period - 1) return null;
+        let rangeSum = 0;
+        let highest = -Infinity;
+        let lowest = Infinity;
+        for (let j = i - period + 1; j <= i; j++) {
+          rangeSum += trueRange[j];
+          highest = Math.max(highest, bars[j].high);
+          lowest = Math.min(lowest, bars[j].low);
+        }
+        const channelRange = highest - lowest;
+        if (!(rangeSum > 0) || !(channelRange > 0)) return null;
+        return 100 * Math.log10(rangeSum / channelRange) / Math.log10(period);
+      });
+      return { choppiness: toPoints(bars, values) };
+    },
+  },
+
+  volatility_squeeze: {
+    id: 'volatility_squeeze', name: 'Volatility Squeeze', short: 'Squeeze', advanced: true,
+    group: 'volatility', pane: 'separate',
+    params: { period: 20, stdDev: 2, atrMultiplier: 1.5 },
+    paramDefs: [
+      { key: 'period', name: 'Lookback period', type: 'number', min: 2, max: 200, default: 20 },
+      { key: 'stdDev', name: 'Bollinger deviation multiplier', type: 'number', min: 0.1, max: 10, step: 0.1, default: 2 },
+      { key: 'atrMultiplier', name: 'Keltner ATR multiplier', type: 'number', min: 0.1, max: 10, step: 0.1, default: 1.5 },
+    ],
+    warmup: ({ period }) => period,
+    formula: 'Compression when both Bollinger Bands are inside the Keltner Channel. Histogram shows close − SMA(close).',
+    levels: [0],
+    render: [
+      { key: 'momentum', type: 'histogram', title: 'Close − SMA' },
+      { key: 'squeeze', type: 'dots', title: 'Compression' },
+    ],
+    compute(bars, { period, stdDev, atrMultiplier }) {
+      const bb = INDICATOR_REGISTRY.bollinger.compute(bars, { period, stdDev });
+      const kc = INDICATOR_REGISTRY.keltner.compute(bars, { period, atrPeriod: period, multiplier: atrMultiplier });
+      return {
+        momentum: toPoints(bars, bars.map(({ close }, i) => bb.middle[i].value == null ? null : close - bb.middle[i].value)),
+        squeeze: bars.map(({ time }, i) => {
+          if (i < period - 1) return { time, value: null };
+          const compressed = bb.upper[i].value <= kc.upper[i].value && bb.lower[i].value >= kc.lower[i].value;
+          return { time, value: 0, label: compressed ? 'Inside channel' : 'Outside channel', hollow: !compressed };
+        }),
+      };
+    },
+  },
+  ...additionalTechnicalStudies({
+    sma: calculateSMAValues,
+    ema: calculateEMAValues,
+    availableEMA: smoothAvailableEMA,
+    availableSMA: smoothAvailableSMA,
+    trueRange: calculateTrueRange,
+    timestamp: candleTimestamp,
+    toPoints,
+  }),
 };
+
+const libraryAliases = {
+  sma: ['Moving Average', 'MA'],
+  ema: ['Moving Average Exponential', 'Exponential MA'],
+  wma: ['Moving Average Weighted'],
+  dema: ['Double EMA', 'Moving Average Double'],
+  tema: ['Triple EMA', 'Moving Average Triple'],
+  kama: ['Moving Average Adaptive'],
+  adx: ['Directional Movement', 'DMI', 'DI plus', 'DI minus'],
+  donchian: ['Price Channel'],
+  bollinger_pct_b: ['Bollinger Bands %B'],
+  bollinger_bandwidth: ['Bollinger Bands Width'],
+  ad_line: ['Accumulation/Distribution', 'Accumulation Distribution'],
+  force_index: ['Elder Force Index', 'Elders Force Index'],
+  ppo: ['Price Oscillator'],
+  psar: ['Parabolic SAR'],
+  pivots: ['Pivot Points Standard', 'Pivot Points Classic', 'Classic Pivot Points'],
+  true_strength_index: ['True Strength Indicator'],
+};
+
+/** @param {string} query */
+export function searchIndicators(query) {
+  const normalize = value => value.toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
+  const value = normalize(query);
+  if (!value) return getAllIndicators();
+  return getAllIndicators().map(indicator => {
+    const labels = [indicator.name, indicator.short, indicator.id,
+      ...(libraryAliases[indicator.id] || []),
+      ...('aliases' in indicator && Array.isArray(indicator.aliases) ? indicator.aliases : [])].map(normalize);
+    const rank = labels.includes(value) ? 0
+      : labels.some(label => label.startsWith(value)) ? 1
+      : labels.some(label => label.includes(value)) ? 2
+      : indicator.formula && normalize(indicator.formula).includes(value) ? 3 : Infinity;
+    return { indicator, rank };
+  }).filter(result => Number.isFinite(result.rank))
+    .sort((a, b) => a.rank - b.rank)
+    .map(result => result.indicator);
+}
 
 
 // --------------------------------------------------------------------------
@@ -2750,7 +2984,7 @@ export const INDICATOR_REGISTRY = {
 // --------------------------------------------------------------------------
 
 export function getIndicatorDefinition(indicatorId) {
-  return INDICATOR_REGISTRY[indicatorId] || null;
+  return Object.hasOwn(INDICATOR_REGISTRY, indicatorId) ? INDICATOR_REGISTRY[indicatorId] : null;
 }
 
 export function getAllIndicators() {
@@ -2762,23 +2996,59 @@ export function getIndicatorsByGroup(group) {
   return Object.values(INDICATOR_REGISTRY).filter((ind) => ind.group === group);
 }
 
-// Compute an indicator with memoization & data honesty validation
-const indicatorCache = new Map();
+/** @typedef {{ key: string, type: string, default: number | string, min?: number, max?: number }} IndicatorParameter */
 
+/**
+ * Normalize inputs from the settings form and saved chart preferences.
+ * @param {{ params: Record<string, number | string>, paramDefs: IndicatorParameter[] }} definition
+ * @param {Record<string, number | string>} [input]
+ */
+export function normalizeIndicatorParams(definition, input = {}) {
+  const params = { ...definition.params };
+  for (const parameter of definition.paramDefs) {
+    const value = input[parameter.key];
+    if (parameter.type === 'date') {
+      if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const timestamp = dateBoundary(value) * 1000;
+        if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value) params[parameter.key] = value;
+      } else if (value === '') {
+        params[parameter.key] = value;
+      }
+    } else if (typeof value === 'number' && Number.isFinite(value)
+      && value >= (parameter.min ?? 1) && value <= (parameter.max ?? 500)
+      && ('step' in parameter || Number.isInteger(value))) {
+      params[parameter.key] = value;
+    }
+  }
+  return params;
+}
+
+// Compute an indicator with memoization & data honesty validation
+const indicatorCaches = new WeakMap();
+
+/** @param {string} indicatorId
+ * @param {{ time: number | string | { year: number, month: number, day: number }, open: number, high: number, low: number, close: number, volume?: number }[]} bars
+ * @param {Record<string, number | string>} [customParams]
+ */
 export function computeIndicator(indicatorId, bars, customParams = {}) {
-  const def = INDICATOR_REGISTRY[indicatorId];
+  const def = getIndicatorDefinition(indicatorId);
   if (!def) throw new Error(`Unknown indicator ID: ${indicatorId}`);
 
-  const params = { ...def.params, ...customParams };
-  const volFlag = def.needsVolume ? (hasValidVolume(bars) ? 'v1' : 'v0') : '';
-  const cacheKey = `${indicatorId}_${JSON.stringify(params)}_${bars.length}_${bars[bars.length - 1]?.time || 0}_${volFlag}`;
+  const params = normalizeIndicatorParams(def, customParams);
+  const hasVolume = !def.needsVolume || hasValidVolume(bars);
+  let indicatorCache = indicatorCaches.get(bars);
+  if (!indicatorCache) {
+    indicatorCache = new Map();
+    indicatorCaches.set(bars, indicatorCache);
+  }
+  const cacheKey = JSON.stringify([indicatorId, params, bars.length, bars.at(-1), hasVolume]);
 
   if (indicatorCache.has(cacheKey)) {
     return indicatorCache.get(cacheKey);
   }
 
   // Volume verification gate
-  if (def.needsVolume && !hasValidVolume(bars)) {
+  if (!hasVolume) {
     const unavailableRes = {
       unavailable: true,
       reason: 'Volume data unavailable for this instrument',
@@ -2800,6 +3070,13 @@ export function computeIndicator(indicatorId, bars, customParams = {}) {
     };
     indicatorCache.set(cacheKey, insufficientRes);
     return insufficientRes;
+  }
+
+  const unavailableReason = def.availability?.(bars, params);
+  if (unavailableReason) {
+    const unavailableResult = { unavailable: true, reason: unavailableReason, definition: def, params };
+    indicatorCache.set(cacheKey, unavailableResult);
+    return unavailableResult;
   }
 
   const seriesData = def.compute(bars, params);

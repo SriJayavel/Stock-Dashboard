@@ -59,7 +59,7 @@ async def run_cache_benchmark(iterations: int = 2000):
     hit_rate = (hits / iterations) * 100.0
 
     print("=" * 65)
-    print(" 🚀 APEX FINANCIAL TERMINAL — CACHE BENCHMARK RESULTS")
+    print(" MARA — CACHE BENCHMARK RESULTS")
     print("=" * 65)
     print(f" Total Requests:      {iterations:,}")
     print(f" Total Duration:      {total_duration:.4f} seconds")

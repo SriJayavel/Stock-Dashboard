@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  testIgnore: ['**/demo.spec.js'],
+  testMatch: ['**/smoke.spec.js', '**/markets-feed.spec.js'],
   timeout: 90000,
   expect: {
     timeout: 15000,

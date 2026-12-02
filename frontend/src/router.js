@@ -61,17 +61,18 @@ export class HashRouter {
         type: 'discover',
         workspace: 'discover',
         view: 'discover',
-        universe: parts[1] || 'indian_leaders',
+        universe: parts[1] || 'all_stocks',
         raw,
       };
     }
 
-    // #/compare or #/compare/:symbol
+    // #/compare, #/compare/:symbol or #/compare/benchmarks/nifty-sensex
     if (first === 'compare') {
       return {
         type: 'compare',
         workspace: 'compare',
         view: 'compare',
+        benchmarkPair: parts[1] === 'benchmarks' && parts[2] === 'nifty-sensex',
         symbol: parts[1] ? parts[1].toUpperCase() : null,
         raw,
       };
@@ -84,7 +85,7 @@ export class HashRouter {
         workspace: 'research',
         view: 'research',
         symbol: parts[1] ? parts[1].toUpperCase() : null,
-        subTab: parts[2] ? parts[2].toLowerCase() : 'news',
+        subTab: parts[2] ? parts[2].toLowerCase() : 'overview',
         raw,
       };
     }
@@ -152,7 +153,7 @@ export class HashRouter {
     if (workspace === 'compare') return symbol ? `/compare/${encodeURIComponent(symbol.toUpperCase())}` : '/compare';
     if (workspace === 'research') {
       const sym = symbol ? encodeURIComponent(symbol.toUpperCase()) : 'TCS.NS';
-      return `/research/${sym}/${encodeURIComponent(sub || 'news')}`;
+      return `/research/${sym}/${encodeURIComponent(sub || 'overview')}`;
     }
     if (workspace === 'monitor') return sub ? `/monitor/${encodeURIComponent(sub)}` : '/monitor';
     return '/markets';

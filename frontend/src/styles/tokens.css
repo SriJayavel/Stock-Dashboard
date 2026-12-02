@@ -1,0 +1,111 @@
+:root {
+  color-scheme: light dark;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --type-label: .75rem;
+  --type-table: .8125rem;
+  --type-body: .875rem;
+  --type-control: 1rem;
+  --type-section: 1.25rem;
+  --type-page: 2rem;
+
+  --space-1: .25rem;
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-9: 2.25rem;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+  --shell-header-h: 56px;
+  --shell-status-bar-h: 28px;
+  --shell-rail-w: 64px;
+  --shell-workspace-bar-h: 46px;
+  --shell-context-panel-w: 360px;
+
+  --bg-deep: var(--bg);
+  --bg-canvas: var(--bg);
+  --surface-solid: var(--surface);
+  --surface-card: var(--surface);
+  --surface-0: var(--bg);
+  --surface-1: var(--surface);
+  --surface-2: var(--surface-hover);
+  --border-strong: var(--border);
+  --text-dim: var(--text-muted);
+  --accent-primary: var(--accent);
+  --accent-blue: var(--accent);
+  --accent-cyan: var(--accent);
+  --gain: var(--up);
+  --loss: var(--down);
+  --gain-bg: color-mix(in srgb, var(--gain) 14%, transparent);
+  --loss-bg: color-mix(in srgb, var(--loss) 14%, transparent);
+  --warning: var(--text-muted);
+  --region-india: var(--text-muted);
+  --region-americas: var(--text-muted);
+  --region-europe: var(--text-muted);
+  --region-asia: var(--text-muted);
+  --region-india-rgb: var(--muted-rgb);
+  --region-americas-rgb: var(--muted-rgb);
+  --region-europe-rgb: var(--muted-rgb);
+  --region-asia-rgb: var(--muted-rgb);
+  --warning-rgb: var(--muted-rgb);
+  --shadow-dropdown: 0 18px 48px rgb(0 0 0 / .35);
+  --shadow-card: 0 4px 20px -2px rgba(0, 0, 0, 0.4);
+  --motion-fast: 180ms;
+  --layer-sticky: 2;
+  --layer-popover: 70;
+  --layer-navigation: 30;
+  --benchmark-row-comfort: 3rem;
+  --provenance-width: 20rem;
+  --market-navigation-height: 3rem;
+}
+
+:root:not(.light-theme) {
+  color-scheme: dark;
+  --bg: #0e0f11;
+  --surface: #16181c;
+  --surface-hover: #1e2024;
+  --surface-card: #16181c;
+  --border: #262930;
+  --border-soft: #202227;
+  --border-hairline: #262930;
+  --text: #f2f4f7;
+  --text-muted: #9ca3af;
+  --muted-rgb: 156, 163, 175;
+  --accent: #f59e0b;
+  --accent-rgb: 245, 158, 11;
+  --accent-hover: #fbbf24;
+  --up: #22c55e;
+  --down: #ef4444;
+  --loss-text: #f15e5e;
+  --fg: #f2f4f7;
+  --fg-muted: #9ca3af;
+  --fg-subtle: #737982;
+}
+
+:root.light-theme {
+  color-scheme: light;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-hover: #f1f5f9;
+  --surface-card: #ffffff;
+  --border: #e2e6ec;
+  --border-soft: #cbd5e1;
+  --border-hairline: #f1f5f9;
+  --text: #0f172a;
+  --text-muted: #475569;
+  --muted-rgb: 71, 85, 105;
+  --accent: #92400e;
+  --accent-rgb: 146, 64, 14;
+  --accent-hover: #78350f;
+  --up: #047857;
+  --down: #b91c1c;
+  --fg: #0f172a;
+  --fg-muted: #475569;
+  --fg-subtle: #64748b;
+}

@@ -231,9 +231,9 @@ Is the product being launched publicly?
 
 | Item | File | Change |
 |------|------|--------|
-| Privacy Policy | `frontend/public/legal/privacy-policy.md` | New document — DPDP Act-compliant notice, data inventory, Supabase processor disclosure, user rights, grievance mechanism |
-| Terms & Conditions | `frontend/public/legal/terms-and-conditions.md` | New document — no-advice clause, acceptable use, IP, limitation of liability, governing law |
-| Risk Disclosure | `frontend/public/legal/risk-disclosure.md` | New document — trading risk, no-guarantee, data accuracy, technology risk, no-regulatory-approval statement |
+| Privacy Policy | `docs/legal/privacy-policy.md` | New document — DPDP Act-compliant notice, data inventory, Supabase processor disclosure, user rights, grievance mechanism |
+| Terms & Conditions | `docs/legal/terms-and-conditions.md` | New document — no-advice clause, acceptable use, IP, limitation of liability, governing law |
+| Risk Disclosure | `docs/legal/risk-disclosure.md` | New document — trading risk, no-guarantee, data accuracy, technology risk, no-regulatory-approval statement |
 | Legal footer links | `frontend/index.html` | Added Terms / Privacy / Risk Disclosure links and data-source attribution footer |
 | Meta description | `frontend/index.html` | Corrected "institutional analytics" claim to informational description |
 | Report disclaimer | `frontend/src/report_generator.js:212` | Expanded to name Yahoo Finance / NSE data sources and link the Risk Disclosure |

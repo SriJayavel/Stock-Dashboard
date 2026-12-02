@@ -1,7 +1,4 @@
-"""
-New Apex Financial Terminal - Main Application Factory.
-Uses clean architecture with dependency injection and auto-discovery.
-"""
+"""FastAPI application factory for the MARA research terminal."""
 import os
 import logging
 from pathlib import Path

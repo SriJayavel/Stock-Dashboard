@@ -1,7 +1,7 @@
 # ============================================================================
 # Stage 1: Build Frontend Assets (Vite Production Distribution)
 # ============================================================================
-FROM node:20-slim AS frontend-builder
+FROM node:24-slim AS frontend-builder
 WORKDIR /app/frontend
 ARG VITE_SUPABASE_URL
 ARG VITE_SUPABASE_ANON_KEY
@@ -31,6 +31,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend application, metadata catalog, and compiled frontend SPA
 COPY backend/ ./backend/
 COPY companies.csv ./companies.csv
+COPY frontend/src/global-equities.json ./frontend/src/global-equities.json
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Default environment variables

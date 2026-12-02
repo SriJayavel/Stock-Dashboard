@@ -3,40 +3,50 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mara Stock Dashboard</title>
-    <meta name="description" content="Mara Stock Dashboard — market research and analysis workstation. Informational and educational use only. Not investment advice." />
-    <meta property="og:title" content="Mara Stock Dashboard" />
-    <meta property="og:description" content="Global market snapshots, interactive price charts, and historical valuation metrics." />
-    <meta property="og:image" content="/og-image.svg" />
+    <title>MARA · Equities research terminal</title>
+    <meta name="description" content="Explore Indian and global markets with sortable benchmarks, a custom Canvas chart, and a no-account demo powered by synthetic data." />
+    <meta property="og:title" content="MARA · Equities research terminal" />
+    <meta property="og:description" content="Explore benchmarks and interactive price charts in the synthetic market demo." />
+    <meta property="og:image" content="https://mara-stock-terminal.vercel.app/og-image.png" />
+    <meta property="og:image:alt" content="MARA’s global benchmark table and intraday sparklines" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:url" content="https://mara-stock-terminal.vercel.app/" />
+    <meta property="og:site_name" content="MARA" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Mara Stock Dashboard" />
-    <meta name="twitter:description" content="Global market snapshots, interactive price charts, and historical valuation metrics." />
-    <meta name="twitter:image" content="/og-image.svg" />
-    <meta name="theme-color" content="#111215" />
+    <meta name="twitter:title" content="MARA · Equities research terminal" />
+    <meta name="twitter:description" content="Explore benchmarks and interactive price charts in the synthetic market demo." />
+    <meta name="twitter:image" content="https://mara-stock-terminal.vercel.app/og-image.png" />
+    <meta name="theme-color" content="#0e0f11" />
     <link rel="canonical" href="https://mara-stock-terminal.vercel.app/" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="alternate icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.svg" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
-        document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('mara-theme') === 'light' ? 'light' : 'dark';
+        const theme = localStorage.getItem('mara-theme') === 'light' ? 'light' : 'dark';
+        document.querySelector('meta[name="color-scheme"]').content = theme;
+        document.documentElement.classList.toggle('light-theme', theme === 'light');
       } catch (_) {}
     </script>
+    <link rel="stylesheet" href="/src/styles/tokens.css" />
     <link rel="stylesheet" href="/src/styles/terminal.css" />
     <link rel="stylesheet" href="/src/styles/redesign.css" />
+    <link rel="stylesheet" href="/src/styles/provenance.css" />
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebApplication",
-      "name": "Mara Stock Dashboard",
-      "description": "Market snapshots, interactive price charts, valuation metrics, and research tools.",
+      "name": "MARA Equities Research Terminal",
+      "description": "A no-account portfolio demo for exploring synthetic market snapshots, interactive charts, and research tools.",
       "applicationCategory": "FinanceApplication",
       "operatingSystem": "Web",
       "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD", "availability": "https://schema.org/InStock"},
       "featureList": [
-        "Real-time NSE India and global market data",
+        "Synthetic snapshots of Indian and global markets",
         "Interactive canvas charts with technical indicators",
         "Sector rotation heatmaps and constituent analysis",
         "Valuation multiples and peer benchmarking",
@@ -50,10 +60,11 @@
     }
     </script>
   </head>
-  <body class="auth-required" style="overflow-x: hidden;">
+  <body class="auth-required">
     <style>
-      /* Global overflow-x-hidden on root container */
-      html, .mara-app { overflow-x: hidden; }
+      /* Lock outer document viewport to eliminate duplicate scrollbars */
+      html, body { overflow: hidden; height: 100%; margin: 0; padding: 0; }
+      .mara-app { overflow: hidden; height: 100%; height: 100dvh; }
       .workspace-scroll-wrap { overflow-x: hidden; }
       .markets-table-wrapper, .screener-table-wrapper, .benchmark-board-wrapper { overflow-x: auto; }
     </style>
@@ -114,21 +125,6 @@
         <footer class="auth-gate-footer"><span>MARA STOCK DASHBOARD</span><span>Market data for research purposes</span></footer>
       </div>
     </section>
-    <!-- Cold Start Spin-Up Banner -->
-    <div id="cold-start-banner" class="cold-start-banner" style="display: none;">
-      <span id="cold-start-msg">Waking up the server — this can take a few seconds.</span>
-    </div>
-
-    <!-- Backend Sync Status Toast Banner -->
-    <div id="backend-sync-toast" class="backend-sync-toast" style="display: none;" role="status" aria-live="polite" aria-atomic="true">
-      <div class="sync-toast-inner">
-        <span class="sync-icon">🔄</span>
-        <span id="sync-message">Connecting to backend...</span>
-        <button id="sync-dismiss-btn" class="sync-dismiss-btn" aria-label="Dismiss sync status">✕</button>
-      </div>
-    </div>
-
-    <!-- Offline / Network Error Resilience Banner -->
     <div id="apex-retry-banner" class="apex-retry-banner" style="display: none;">
       <div class="retry-banner-inner">
         <span class="retry-icon">⚡</span>
@@ -144,17 +140,11 @@
          MARA PHYSICAL INTERFACE ARCHITECTURE — PHASE 0 GLOBAL SHELL
          ===================================================================== -->
     <div id="mara-app" class="mara-app" data-density="normal">
-      <div id="demo-banner" class="demo-banner" style="display:none;">
-        <div class="demo-banner-content">
-          <span class="demo-banner-text">Demo mode · Synthetic market data for research and education</span>
-          <button id="exit-demo-mode-btn" class="demo-exit-btn" type="button">Exit demo</button>
-        </div>
-      </div>
       <!-- UNIFIED NAVIGATION HEADER -->
       <header id="mara-unified-header" class="mara-unified-header">
         <!-- Brand Group -->
-        <a class="mara-brand-group" id="brand-home-btn" href="#/markets" aria-label="Mara Markets">
-          <img src="/favicon.svg" alt="Mara Logo" class="mara-brand-logo" width="22" height="22" />
+        <a class="mara-brand-group" id="brand-home-btn" href="#/markets" aria-label="MARA · Equities research terminal">
+          <img src="/favicon.svg" alt="" class="mara-brand-logo" width="22" height="22" />
           <span class="mara-brand-title">MARA</span>
         </a>
 
@@ -170,8 +160,8 @@
               id="global-search-input"
               class="mara-cmd-input"
               role="combobox"
-              aria-label="Search symbols or companies"
-              placeholder="Search symbols"
+              aria-label="Search symbols, companies or actions"
+              placeholder="Search symbols or type > for actions"
               autocomplete="off"
               aria-controls="search-dropdown"
               aria-autocomplete="list"
@@ -193,9 +183,9 @@
   <svg class="star-icon star-icon--filled" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
 </button>
           <span class="mara-asset-name" id="stock-name">Tata Consultancy Services</span>
-          <span class="mara-asset-price" id="stock-current-price">—</span>
+          <span class="mara-asset-price" id="stock-current-price">Awaiting quote</span>
           <span class="mara-asset-badge chg-neutral" id="stock-change-badge">
-            <span id="stock-change-pct">—</span>
+            <span id="stock-change-pct"></span>
           </span>
         </div>
 
@@ -224,12 +214,25 @@
 
         <!-- System & Utility Controls -->
         <div class="mara-header-utilities">
+          <button id="pause-demo-updates" class="demo-exit-btn" type="button" aria-pressed="false" hidden>Pause updates</button>
           <!-- Demo Mode Quick Switch -->
           <button class="mara-header-btn mara-demo-btn" id="demo-mode-toggle-btn" type="button" title="Toggle Demo Mode (synthetic test fixtures)" aria-label="Toggle Demo Mode">
             <span class="demo-tag-label" id="demo-tag-label">DEMO</span>
           </button>
 
+          <button id="keyboard-shortcuts-button" class="mara-header-btn" type="button" aria-label="Keyboard shortcuts" aria-keyshortcuts="?">?</button>
+          <dialog id="keyboard-shortcuts" aria-labelledby="keyboard-shortcuts-title">
+            <h2 id="keyboard-shortcuts-title">Keyboard shortcuts</h2>
+            <dl>
+              <div><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>K</kbd></dt><dd>Search for a symbol</dd></div>
+              <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move between benchmark rows</dd></div>
+              <div><dt><kbd>Enter</kbd></dt><dd>Open the selected chart</dd></div>
+              <div><dt><kbd>Esc</kbd></dt><dd>Dismiss the dialog or search</dd></div>
+            </dl>
+            <form method="dialog"><button class="ghost-btn" autofocus>Close</button></form>
+          </dialog>
           <!-- Theme Toggle Button -->
+          <button class="mara-header-btn" id="display-units" type="button" aria-pressed="false" aria-label="International units" title="Use international units for market cap and volume">Units</button>
           <button class="mara-header-btn" id="theme-toggle-btn" type="button" title="Toggle Light/Dark Theme" aria-label="Toggle theme">
             <svg class="theme-icon-sun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <circle cx="12" cy="12" r="5"/>
@@ -241,13 +244,13 @@
           </button>
 
           <!-- Watchlist Drawer Button -->
-          <button class="mara-header-btn" id="watchlist-drawer-toggle" type="button" title="Watchlist" aria-label="Watchlist">
+          <button class="mara-header-btn" id="watchlist-drawer-toggle" type="button" title="Watchlist" aria-label="Watchlist 5" aria-controls="watchlist-drawer" aria-expanded="false">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3.5h12v17l-6-3.7-6 3.7z"/></svg>
             <span>Watchlist</span><span class="nav-count" id="watchlist-nav-count">5</span>
           </button>
 
           <!-- Alerts Modal Button -->
-          <button class="mara-header-btn" id="alerts-modal-toggle" type="button" title="Alerts" aria-label="Alerts">
+          <button class="mara-header-btn" id="alerts-modal-toggle" type="button" title="Alerts" aria-label="Alerts 0" aria-controls="watchlist-drawer" aria-expanded="false">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10 20h4"/></svg>
             <span>Alerts</span><span class="nav-count" id="alerts-nav-count">0</span>
           </button>
@@ -282,43 +285,17 @@
             <header class="markets-page-heading">
               <div>
                 <h1>Market overview</h1>
-                <p>Benchmarks, sector performance, and global trading hours.</p>
+              </div>
+              <div class="status-session" role="status">
+                <span class="status-session-dot" id="mkt-session-dot" aria-hidden="true"></span>
+                <span class="status-session-name" id="mkt-session-name">Checking market sessions</span>
               </div>
             </header>
             <section class="market-ticker-strip" aria-label="Global market snapshot">
-              <div class="market-ticker-heading">MARKET SNAPSHOT</div>
-              <div class="market-ticker-track" id="market-ticker-track" aria-live="polite">
-                <span class="market-ticker-empty">Market data will appear when available.</span>
+              <div class="market-ticker-track" id="market-ticker-track">
+                <span class="market-ticker-empty skeleton-text" role="status">Loading market snapshot</span>
               </div>
             </section>
-
-            <!-- Market sessions and feed status -->
-            <div class="markets-status-strip" id="markets-status-strip" role="status" aria-live="polite" aria-atomic="true">
-              <div class="status-strip-left">
-                <div class="status-session">
-                  <span class="status-session-dot" id="mkt-session-dot" aria-hidden="true"></span>
-                  <span class="status-session-name" id="mkt-session-name">Checking market sessions</span>
-                </div>
-                <div class="status-desks" id="status-desks">
-                  <span class="status-desk"><span class="status-desk-label">NSE</span><span class="status-desk-val" id="mkt-nse-status">—</span></span>
-                  <span class="status-desk"><span class="status-desk-label">NYSE</span><span class="status-desk-val" id="mkt-nyse-status">—</span></span>
-                  <span class="status-desk"><span class="status-desk-label">LSE</span><span class="status-desk-val" id="mkt-lse-status">—</span></span>
-                  <span class="status-desk"><span class="status-desk-label">TYO</span><span class="status-desk-val" id="mkt-tyo-status">—</span></span>
-                </div>
-              </div>
-              <div class="status-strip-right">
-                <div class="status-feed">
-                  <span class="status-feed-dot" id="mkt-feed-dot" aria-hidden="true"></span>
-                  <span class="status-feed-text" id="mkt-feed-source">Connecting</span>
-                </div>
-                <span class="status-breadth" id="mkt-breadth-val">—</span>
-                <span class="status-updated" id="mkt-last-updated">—</span>
-                <div class="ws-status-indicator" id="ws-status-indicator" data-status="disconnected" aria-live="polite" aria-atomic="true">○ OFFLINE</div>
-                <button class="status-reload-btn" id="mkt-refresh-btn" type="button" title="Refresh market feeds" aria-label="Refresh market feeds">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2v6h-6M3 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
-                </button>
-              </div>
-            </div>
 
             <!-- SKELETON SCREENS - Match final layout exactly -->
             <div class="markets-skeleton" id="markets-skeleton" aria-hidden="true" role="status" aria-label="Loading market data">
@@ -384,7 +361,7 @@
                 </div>
               </div>
 
-              <!-- Skeleton: Cross-Asset Macro Radar -->
+              <!-- Skeleton: Cross-asset quotes -->
               <div class="ws-section-block">
                 <div class="section-sub-header skeleton-header">
                   <div class="skeleton-title"></div>
@@ -426,17 +403,23 @@
             <div class="ws-section-block benchmark-panel">
               <div class="section-sub-header">
                 <div class="section-sub-title-group">
-                  <h2 class="section-sub-title">Global benchmarks</h2>
-                  <span class="section-sub-caption">Select a row to inspect it. Press Enter to open its chart.</span>
+                  <h2 class="section-sub-title" id="benchmark-title">Global benchmarks</h2>
+                  <button type="button" class="ghost-btn ghost-btn-sm" id="market-stocks-jump">Browse stocks</button>
+                  <a class="ghost-btn ghost-btn-sm benchmark-compare-link" href="#/compare/benchmarks/nifty-sensex">Compare NIFTY and SENSEX <span aria-hidden="true">↗</span></a>
+                  <button type="button" class="ghost-btn ghost-btn-sm" id="benchmark-density" aria-pressed="false">Comfortable rows</button>
+                  <details class="benchmark-columns"><summary class="ghost-btn ghost-btn-sm">Columns</summary><fieldset><legend>Show columns</legend></fieldset></details>
                 </div>
-                <div class="benchmark-toolbar">
-                  <div class="benchmark-filter-group" id="markets-indices-filter" role="tablist" aria-label="Region filter">
-                    <button class="benchmark-filter-btn active" data-region="all" role="tab" aria-selected="true" aria-controls="benchmarks-panel-all" id="tab-all">All</button>
-                    <button class="benchmark-filter-btn" data-region="india" role="tab" aria-selected="false" aria-controls="benchmarks-panel-india" id="tab-india">India</button>
-                    <button class="benchmark-filter-btn" data-region="americas" role="tab" aria-selected="false" aria-controls="benchmarks-panel-americas" id="tab-americas">Americas</button>
-                    <button class="benchmark-filter-btn" data-region="europe" role="tab" aria-selected="false" aria-controls="benchmarks-panel-europe" id="tab-europe">Europe</button>
-                    <button class="benchmark-filter-btn" data-region="asia" role="tab" aria-selected="false" aria-controls="benchmarks-panel-asia" id="tab-asia">Asia-Pacific</button>
+              </div>
+              <div class="benchmark-toolbar">
+                <div class="benchmark-region-controls">
+                  <div class="benchmark-filter-group" id="markets-indices-filter" role="group" aria-label="Region filter">
+                    <button class="benchmark-filter-btn active" data-region="all" aria-pressed="true" id="tab-all">All</button>
+                    <button class="benchmark-filter-btn" data-region="india" aria-pressed="false" id="tab-india">India</button>
+                    <button class="benchmark-filter-btn" data-region="americas" aria-pressed="false" id="tab-americas">Americas</button>
+                    <button class="benchmark-filter-btn" data-region="europe" aria-pressed="false" id="tab-europe">Europe</button>
+                    <button class="benchmark-filter-btn" data-region="asia" aria-pressed="false" id="tab-asia">Asia-Pacific</button>
                   </div>
+                </div>
                   <div class="benchmark-actions">
                     <button class="ghost-btn ghost-btn-sm" id="benchmarks-refresh-btn" title="Refresh benchmarks" aria-label="Refresh benchmark data">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6M3 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
@@ -444,132 +427,34 @@
                     <button class="ghost-btn ghost-btn-sm" id="benchmarks-export-btn" title="Export to CSV" aria-label="Export benchmarks to CSV">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
                     </button>
-                    <div class="macro-tabs" role="tablist" aria-label="Macro Asset Categories" style="display: inline-flex; gap: 4px; align-items: center;">
-                      <button class="macro-tab-btn" data-category="Indices" role="tab" aria-selected="true">Indices</button>
-                      <button class="macro-tab-btn" data-category="Forex" role="tab" aria-selected="false">Forex</button>
-                      <button class="macro-tab-btn" data-category="Commodities" role="tab" aria-selected="false">Commodities</button>
-                      <button class="macro-tab-btn" data-category="Crypto" role="tab" aria-selected="false">Crypto</button>
-                    </div>
                   </div>
-                </div>
               </div>
 
               <div class="benchmark-board-professional" id="markets-indices-board">
-                <div role="tabpanel" id="benchmarks-panel-all" aria-labelledby="tab-all" class="benchmark-tabpanel active">
-                  <div class="benchmark-table-container">
-                    <table class="benchmark-board-table" id="markets-indices-table" role="grid" aria-label="Global benchmark indices">
+                <div id="benchmarks-panel-all" class="benchmark-tabpanel active">
+                  <div class="benchmark-table-container" role="region" aria-labelledby="benchmark-title" tabindex="0">
+                    <table class="benchmark-board-table" id="markets-indices-table" role="table" aria-labelledby="benchmark-title">
                     <thead>
                       <tr>
-                        <th scope="col" class="col-region" style="width: 100px;">Region</th>
-                        <th scope="col" class="col-name">Index Name</th>
-                        <th scope="col" class="col-symbol" style="width: 110px;">Symbol</th>
-                        <th scope="col" class="col-price text-right" style="width: 140px;">Last Price</th>
-                        <th scope="col" class="col-change text-right" style="width: 130px;">Change</th>
-                        <th scope="col" class="col-pct text-right" style="width: 110px;">% Chg</th>
-                        <th scope="col" class="col-high text-right" style="width: 100px;">High</th>
-                        <th scope="col" class="col-low text-right" style="width: 100px;">Low</th>
+                        <th scope="col" class="col-region" style="width: 100px;" data-sort="text"><button type="button" class="benchmark-sort">Region<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-name" data-sort="text"><button type="button" class="benchmark-sort">Index<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-symbol" style="width: 110px;" data-sort="text"><button type="button" class="benchmark-sort">Symbol<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-price text-right" style="width: 140px;" data-sort="number"><button type="button" class="benchmark-sort">Last price<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-change text-right" style="width: 130px;" data-sort="number"><button type="button" class="benchmark-sort">Change<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-pct text-right" style="width: 110px;" data-sort="number"><button type="button" class="benchmark-sort">% change<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-high text-right" style="width: 100px;" data-sort="number"><button type="button" class="benchmark-sort">High<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-low text-right" style="width: 100px;" data-sort="number"><button type="button" class="benchmark-sort">Low<span aria-hidden="true"></span></button></th>
+                        <th scope="col" class="col-range">Day range</th>
                         <th scope="col" class="col-sparkline" style="width: 160px;">Intraday</th>
-                        <th scope="col" class="col-updated text-right" style="width: 120px;">Updated</th>
+                        <th scope="col" class="col-updated text-right" style="width: 120px;" data-sort="number"><button type="button" class="benchmark-sort">Updated<span aria-hidden="true"></span></button></th>
                       </tr>
                     </thead>
                     <tbody id="markets-indices-table-body">
                       <tr class="loading-row">
-                        <td colspan="10" class="table-loading-cell">Loading global benchmark feed...</td>
+                        <td colspan="11" class="table-loading-cell">Loading benchmarks</td>
                       </tr>
                     </tbody>
                   </table>
-                  </div>
-                </div>
-                <div role="tabpanel" id="benchmarks-panel-india" aria-labelledby="tab-india" class="benchmark-tabpanel" hidden>
-                  <div class="benchmark-table-container">
-                    <table class="benchmark-board-table" role="grid" aria-label="India benchmark indices">
-                      <thead>
-                        <tr>
-                          <th scope="col" class="col-region" style="width: 100px;">Region</th>
-                          <th scope="col" class="col-name">Index Name</th>
-                          <th scope="col" class="col-symbol" style="width: 110px;">Symbol</th>
-                          <th scope="col" class="col-price text-right" style="width: 140px;">Last Price</th>
-                          <th scope="col" class="col-change text-right" style="width: 130px;">Change</th>
-                          <th scope="col" class="col-pct text-right" style="width: 110px;">% Chg</th>
-                          <th scope="col" class="col-high text-right" style="width: 100px;">High</th>
-                          <th scope="col" class="col-low text-right" style="width: 100px;">Low</th>
-                          <th scope="col" class="col-sparkline" style="width: 160px;">Intraday</th>
-                          <th scope="col" class="col-updated text-right" style="width: 120px;">Updated</th>
-                        </tr>
-                      </thead>
-                      <tbody id="markets-indices-table-india">
-                        <tr class="loading-row"><td colspan="10" class="table-loading-cell">Loading India benchmarks...</td></tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                <div role="tabpanel" id="benchmarks-panel-americas" aria-labelledby="tab-americas" class="benchmark-tabpanel" hidden>
-                  <div class="benchmark-table-container">
-                    <table class="benchmark-board-table" role="grid" aria-label="Americas benchmark indices">
-                      <thead>
-                        <tr>
-                          <th scope="col" class="col-region" style="width: 100px;">Region</th>
-                          <th scope="col" class="col-name">Index Name</th>
-                          <th scope="col" class="col-symbol" style="width: 110px;">Symbol</th>
-                          <th scope="col" class="col-price text-right" style="width: 140px;">Last Price</th>
-                          <th scope="col" class="col-change text-right" style="width: 130px;">Change</th>
-                          <th scope="col" class="col-pct text-right" style="width: 110px;">% Chg</th>
-                          <th scope="col" class="col-high text-right" style="width: 100px;">High</th>
-                          <th scope="col" class="col-low text-right" style="width: 100px;">Low</th>
-                          <th scope="col" class="col-sparkline" style="width: 160px;">Intraday</th>
-                          <th scope="col" class="col-updated text-right" style="width: 120px;">Updated</th>
-                        </tr>
-                      </thead>
-                      <tbody id="markets-indices-table-americas">
-                        <tr class="loading-row"><td colspan="10" class="table-loading-cell">Loading Americas benchmarks...</td></tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                <div role="tabpanel" id="benchmarks-panel-europe" aria-labelledby="tab-europe" class="benchmark-tabpanel" hidden>
-                  <div class="benchmark-table-container">
-                    <table class="benchmark-board-table" role="grid" aria-label="Europe benchmark indices">
-                      <thead>
-                        <tr>
-                          <th scope="col" class="col-region" style="width: 100px;">Region</th>
-                          <th scope="col" class="col-name">Index Name</th>
-                          <th scope="col" class="col-symbol" style="width: 110px;">Symbol</th>
-                          <th scope="col" class="col-price text-right" style="width: 140px;">Last Price</th>
-                          <th scope="col" class="col-change text-right" style="width: 130px;">Change</th>
-                          <th scope="col" class="col-pct text-right" style="width: 110px;">% Chg</th>
-                          <th scope="col" class="col-high text-right" style="width: 100px;">High</th>
-                          <th scope="col" class="col-low text-right" style="width: 100px;">Low</th>
-                          <th scope="col" class="col-sparkline" style="width: 160px;">Intraday</th>
-                          <th scope="col" class="col-updated text-right" style="width: 120px;">Updated</th>
-                        </tr>
-                      </thead>
-                      <tbody id="markets-indices-table-europe">
-                        <tr class="loading-row"><td colspan="10" class="table-loading-cell">Loading Europe benchmarks...</td></tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                <div role="tabpanel" id="benchmarks-panel-asia" aria-labelledby="tab-asia" class="benchmark-tabpanel" hidden>
-                  <div class="benchmark-table-container">
-                    <table class="benchmark-board-table" role="grid" aria-label="Asia-Pacific benchmark indices">
-                      <thead>
-                        <tr>
-                          <th scope="col" class="col-region" style="width: 100px;">Region</th>
-                          <th scope="col" class="col-name">Index Name</th>
-                          <th scope="col" class="col-symbol" style="width: 110px;">Symbol</th>
-                          <th scope="col" class="col-price text-right" style="width: 140px;">Last Price</th>
-                          <th scope="col" class="col-change text-right" style="width: 130px;">Change</th>
-                          <th scope="col" class="col-pct text-right" style="width: 110px;">% Chg</th>
-                          <th scope="col" class="col-high text-right" style="width: 100px;">High</th>
-                          <th scope="col" class="col-low text-right" style="width: 100px;">Low</th>
-                          <th scope="col" class="col-sparkline" style="width: 160px;">Intraday</th>
-                          <th scope="col" class="col-updated text-right" style="width: 120px;">Updated</th>
-                        </tr>
-                      </thead>
-                      <tbody id="markets-indices-table-asia">
-                        <tr class="loading-row"><td colspan="10" class="table-loading-cell">Loading Asia-Pacific benchmarks...</td></tr>
-                      </tbody>
-                    </table>
                   </div>
                 </div>
                 <div class="benchmark-footer" id="benchmark-footer">
@@ -580,16 +465,41 @@
               </div>
             </div>
 
+            <section id="market-stock-directory" class="stock-directory" aria-label="Listed stocks"></section>
+
+            <!-- Market sessions and feed status -->
+            <div class="markets-status-strip" id="markets-status-strip" role="status" aria-live="polite" aria-atomic="true">
+              <div class="status-strip-left">
+                <div class="status-desks" id="status-desks">
+                  <span class="status-desk"><span class="status-desk-label">NSE</span><span class="status-desk-val" id="mkt-nse-status">—</span></span>
+                  <span class="status-desk"><span class="status-desk-label">NYSE</span><span class="status-desk-val" id="mkt-nyse-status">—</span></span>
+                  <span class="status-desk"><span class="status-desk-label">LSE</span><span class="status-desk-val" id="mkt-lse-status">—</span></span>
+                  <span class="status-desk"><span class="status-desk-label">TYO</span><span class="status-desk-val" id="mkt-tyo-status">—</span></span>
+                </div>
+              </div>
+              <div class="status-strip-right">
+                <div class="status-feed">
+                  <span class="status-feed-dot" id="mkt-feed-dot" aria-hidden="true"></span>
+                  <span class="status-feed-text" id="mkt-feed-source">Connecting</span>
+                </div>
+                <span class="status-breadth" id="mkt-breadth-val">—</span>
+                <span class="status-updated" id="mkt-last-updated">—</span>
+                <div class="ws-status-indicator" id="ws-status-indicator" data-status="disconnected" aria-live="polite" aria-atomic="true">○ OFFLINE</div>
+                <button class="status-reload-btn" id="mkt-refresh-btn" type="button" title="Refresh market feeds" aria-label="Refresh market feeds">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2v6h-6M3 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                </button>
+              </div>
+            </div>
+
             <!-- GLOBAL MARKET HOURS TIMELINE - Professional Trading Terminal Style -->
             <div class="ws-section-block market-hours-timeline" id="market-hours-timeline" aria-label="Global market trading hours">
               <div class="section-sub-header">
                 <div class="section-sub-title-group">
-                  <h2 class="section-sub-title">Global Market Hours</h2>
-                  <span class="section-sub-caption">Real-time session status across global exchanges. Timeline shows 24h cycle in exchange local time.</span>
+                  <h2 class="section-sub-title">Trading sessions (IST)</h2>
                 </div>
                 <div class="timeline-toolbar">
-                  <div class="timeline-time-indicator" id="timeline-current-time" aria-live="polite">
-                    <span class="timeline-time-label">Current UTC</span>
+                  <div class="timeline-time-indicator" id="timeline-current-time" aria-label="Current time in IST">
+                    <span class="timeline-time-label">Now</span>
                     <span class="timeline-time-value">--:--:--</span>
                   </div>
                   <button class="ghost-btn ghost-btn-sm" id="timeline-refresh-btn" title="Refresh timeline" aria-label="Refresh market hours">
@@ -600,21 +510,14 @@
               <div class="market-timeline-professional" id="market-timeline-professional" role="list" aria-label="Market hours timeline">
                 <!-- Populated by renderMarketHoursTimelinePro() -->
               </div>
-              <div class="timeline-legend" id="timeline-legend" aria-label="Session legend">
-                <span class="legend-item"><span class="legend-swatch session-open"></span>Regular Session</span>
-                <span class="legend-item"><span class="legend-swatch session-pre"></span>Pre-Market</span>
-                <span class="legend-item"><span class="legend-swatch session-post"></span>After-Hours</span>
-                <span class="legend-item"><span class="legend-swatch session-lunch"></span>Lunch Break</span>
-                <span class="legend-item"><span class="legend-swatch session-closed"></span>Closed</span>
-              </div>
+              <div class="ist-session-axis" aria-hidden="true"><div><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div></div>
             </div>
-
             <!-- SECTION 2: SECTOR ROTATION & PERFORMANCE HEATMAP (SECTOR MATRIX) -->
             <div class="ws-section-block">
               <div class="section-sub-header">
                 <div class="section-sub-title-group">
-                  <h2 class="section-sub-title">Sector Rotation &amp; Performance Heatmap</h2>
-                  <span class="section-sub-caption">Proportional sector return matrix. Color intensity maps to 24H return. Click any cell to inspect constituent breadth.</span>
+                  <h2 class="section-sub-title">Sector performance</h2>
+                  <span class="section-sub-caption">24h return and breadth</span>
                 </div>
                 <div class="sector-matrix-legend" id="sector-matrix-legend" role="img" aria-label="Sector return legend">
                   <span class="legend-label">Return:</span>
@@ -638,7 +541,7 @@
               <div class="section-sub-header">
                 <div class="section-sub-title-group">
                   <h2 class="section-sub-title" id="sector-detail-title">Sector Constituents</h2>
-                  <span class="section-sub-caption" id="sector-detail-meta">Loading constituent telemetry...</span>
+                  <span class="section-sub-caption" id="sector-detail-meta">Loading constituents</span>
                 </div>
                 <div class="constituent-search-wrap">
                   <label for="sector-constituent-search" class="constituent-search-label">Filter Constituents</label>
@@ -648,22 +551,17 @@
               <div class="constituent-table-wrap" id="sector-detail-body">
                 <!-- Populated via JavaScript renderSelectedSectorDetail -->
               </div>
+              <p id="sector-filter-status" class="sector-filter-status" role="status"></p>
             </div>
 
             <!-- SECTION 4: CROSS-ASSET MACRO RADAR (FOREX, COMMODITIES, DIGITAL ASSETS) -->
-            <div class="ws-section-block">
-              <div class="section-sub-header">
-                <div class="section-sub-title-group">
-                  <h2 class="section-sub-title">Cross-Asset Macro Radar</h2>
-                  <span class="section-sub-caption">Spot currencies, sovereign commodities, and digital asset markets</span>
-                </div>
-              </div>
+            <section class="ws-section-block cross-asset-quotes" aria-labelledby="cross-asset-title">
+              <div class="section-sub-header"><h2 class="section-sub-title" id="cross-asset-title">Cross-asset quotes</h2></div>
               <div class="macro-panels-grid">
                 <!-- Macro Panel 1: Forex Major Pairs -->
                 <div class="macro-panel">
                   <div class="macro-panel-header">
-                    <div class="macro-panel-title">Forex Major Pairs</div>
-                    <span class="macro-panel-badge">FX Spot</span>
+                    <h3 class="macro-panel-title">FX</h3>
                   </div>
                   <div class="macro-panel-body" id="markets-macro-forex-list">
                     <!-- Populated via JS -->
@@ -673,8 +571,7 @@
                 <!-- Macro Panel 2: Commodities -->
                 <div class="macro-panel">
                   <div class="macro-panel-header">
-                    <div class="macro-panel-title">Commodities</div>
-                    <span class="macro-panel-badge">Futures</span>
+                    <h3 class="macro-panel-title">Commodities</h3>
                   </div>
                   <div class="macro-panel-body" id="markets-macro-commodities-list">
                     <!-- Populated via JS -->
@@ -684,15 +581,14 @@
                 <!-- Macro Panel 3: Digital Assets -->
                 <div class="macro-panel">
                   <div class="macro-panel-header">
-                    <div class="macro-panel-title">Digital Assets</div>
-                    <span class="macro-panel-badge">24H Spot</span>
+                    <h3 class="macro-panel-title">Crypto</h3>
                   </div>
                   <div class="macro-panel-body" id="markets-macro-crypto-list">
                     <!-- Populated via JS -->
                   </div>
                 </div>
               </div>
-            </div>
+            </section>
           </div>
         </section>
 
@@ -700,68 +596,110 @@
          WORKSPACE 2: DISCOVER (SCREENER & ASSET FINDER)
          ===================================================================== -->
         <section class="workspace-view" id="workspace-discover" role="tabpanel" aria-labelledby="ws-btn-discover">
-          <div class="workspace-scroll-wrap">
-            <div class="workspace-header">
-              <div class="workspace-title-row">
-                <h2 class="workspace-title">Asset Discovery &amp; Screener</h2>
-                <span class="workspace-badge">Multi-Asset Scanner</span>
-              </div>
-              <p class="workspace-desc">Cross-market quantitative scanner across Indian Bluechips, US Mega-Caps, AI Leaders, Crypto, Commodities, and Forex.</p>
-            </div>
+          <div class="workspace-scroll-wrap discover-workspace">
+            <header class="discover-heading">
+              <h1>Asset screener</h1>
+              <span id="discover-source" class="discover-source"></span>
+            </header>
 
-            <div class="screener-control-bar">
-              <div class="screener-tabs" id="screener-tabs">
-                <button class="screener-tab-btn active" data-universe="indian_leaders">Indian Leaders</button>
-                <button class="screener-tab-btn" data-universe="us_mega_caps">US Mega-Caps</button>
-                <button class="screener-tab-btn" data-universe="semiconductors_ai">AI &amp; Semiconductors</button>
-                <button class="screener-tab-btn" data-universe="crypto">Crypto</button>
-                <button class="screener-tab-btn" data-universe="commodities">Commodities</button>
-                <button class="screener-tab-btn" data-universe="forex">Forex</button>
-              </div>
-              <button id="toggle-screener-builder-btn" class="ws-action-btn" title="Toggle quantitative rule filter">
-                Filters &amp; Rules <span id="filter-count-badge" class="badge-count" style="display: none;">0</span>
-              </button>
-            </div>
+            <nav class="discover-universes" aria-label="Asset universes">
+              <a href="#/discover/all_stocks" class="screener-tab-btn" data-universe="all_stocks">All stocks</a>
+              <a href="#/discover/indian_leaders" class="screener-tab-btn active" data-universe="indian_leaders" aria-current="page">Indian Leaders</a>
+              <a href="#/discover/us_mega_caps" class="screener-tab-btn" data-universe="us_mega_caps">US Mega-Caps</a>
+              <a href="#/discover/semiconductors_ai" class="screener-tab-btn" data-universe="semiconductors_ai">AI &amp; Chips</a>
+              <a href="#/discover/crypto" class="screener-tab-btn" data-universe="crypto">Crypto</a>
+              <a href="#/discover/commodities" class="screener-tab-btn" data-universe="commodities">Commodities</a>
+              <a href="#/discover/forex" class="screener-tab-btn" data-universe="forex">Forex</a>
+            </nav>
 
-            <!-- Screener Query Builder Container (Collapsible) -->
-            <div id="screener-builder-wrap" class="screener-builder-panel" style="display: none;">
-              <div class="screener-builder-top">
-                <span class="builder-label">Quantitative Filters</span>
-                <div class="builder-actions">
-                  <select id="screener-combinator" class="screener-select" aria-label="Rule matching logic">
-                    <option value="AND">Match all (AND)</option>
-                    <option value="OR">Match any (OR)</option>
+            <section id="discover-stock-directory" class="stock-directory" aria-label="Listed stocks" hidden></section>
+            <section id="discover-snapshot-panel" class="discover-panel" aria-labelledby="discover-universe-title">
+              <header class="discover-summary">
+                <div>
+                  <h2 id="discover-universe-title">Indian Leaders</h2>
+                  <p id="discover-results" role="status">Loading snapshot…</p>
+                </div>
+                <div id="discover-breadth" class="discover-breadth" hidden>
+                  <div class="discover-breadth-meter" aria-hidden="true"></div>
+                  <div class="discover-breadth-labels"></div>
+                </div>
+              </header>
+
+              <div class="discover-filters">
+                <label class="discover-field">Find in universe
+                  <input id="discover-search" type="search" class="screener-input" placeholder="Symbol, name, or sector" autocomplete="off">
+                </label>
+                <label class="discover-field">Price move
+                  <select id="discover-move" class="screener-select">
+                    <option value="all">All moves</option>
+                    <option value="up">Gainers</option>
+                    <option value="down">Decliners</option>
+                    <option value="flat">Unchanged</option>
                   </select>
-                  <button id="screener-add-rule-btn" class="ws-tab-btn active">+ Condition</button>
-                  <button id="screener-run-builder-btn" class="ws-tab-btn active">Run Filter</button>
-                  <button id="screener-export-csv-btn" class="ws-tab-btn">Export CSV</button>
-                  <button id="screener-export-json-btn" class="ws-tab-btn">Export JSON</button>
+                </label>
+                <label class="discover-field discover-mobile-sort">Sort by
+                  <select id="discover-mobile-sort" class="screener-select">
+                    <option value="change_pct:descending">Change ↓</option>
+                    <option value="change_pct:ascending">Change ↑</option>
+                    <option value="symbol:ascending">Symbol A–Z</option>
+                    <option value="symbol:descending">Symbol Z–A</option>
+                    <option value="price:descending">Price ↓</option>
+                    <option value="price:ascending">Price ↑</option>
+                    <option value="market_cap:descending">Market cap ↓</option>
+                    <option value="market_cap:ascending">Market cap ↑</option>
+                    <option value="pe_trailing:descending">P/E ↓</option>
+                    <option value="pe_trailing:ascending">P/E ↑</option>
+                  </select>
+                </label>
+                <div class="discover-filter-actions">
+                  <button type="button" id="toggle-screener-builder-btn" class="discover-button" aria-controls="screener-builder-wrap" aria-expanded="false">Rules <span id="filter-count-badge" hidden></span></button>
+                  <button type="button" id="discover-clear" class="discover-button" disabled>Clear filters</button>
                 </div>
               </div>
-              <div id="screener-rules-container">
-                <!-- Populated via JavaScript -->
-              </div>
-            </div>
 
-            <div class="screener-table-wrapper">
-              <table class="screener-table">
-                <thead>
-                  <tr>
-                    <th scope="col" data-sort="symbol" class="sortable">Symbol <span class="sort-indicator" data-col="symbol"></span></th>
-                    <th scope="col" data-sort="name" class="sortable">Company / Asset <span class="sort-indicator" data-col="name"></span></th>
-                    <th scope="col" data-sort="price" class="sortable">Price <span class="sort-indicator" data-col="price"></span></th>
-                    <th scope="col" data-sort="change" class="sortable">Change % <span class="sort-indicator" data-col="change"></span></th>
-                    <th scope="col" data-sort="marketCap" class="sortable">Market Cap / Metric <span class="sort-indicator" data-col="marketCap"></span></th>
-                    <th scope="col">Action</th>
-                  </tr>
-                </thead>
-                <tbody id="screener-table-body">
-                  <tr>
-                    <td colspan="6" style="text-align: center; color: var(--text-dim); padding: 30px;">Loading market snapshot...</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+              <form id="screener-builder-wrap" class="discover-builder" hidden aria-labelledby="discover-rules-title">
+                <div class="discover-rule-header">
+                  <h3 id="discover-rules-title">Screening rules</h3>
+                  <label class="discover-field">Match logic
+                    <select id="screener-combinator" class="screener-select">
+                      <option value="AND">Match all (AND)</option>
+                      <option value="OR">Match any (OR)</option>
+                    </select>
+                  </label>
+                </div>
+                <p id="discover-rule-note">Unavailable values fail the rule. Enter percentages as percentage points and prices in the asset’s quote currency.</p>
+                <div id="screener-rules-container"></div>
+                <div class="discover-rule-actions">
+                  <button type="button" id="screener-add-rule-btn" class="discover-button">Add condition</button>
+                  <button type="submit" id="screener-run-builder-btn" class="discover-button discover-primary">Apply rules</button>
+                </div>
+              </form>
+
+              <div class="discover-table-state" id="discover-state" hidden></div>
+              <div id="discover-table-region" class="discover-table-region" role="region" aria-labelledby="discover-caption" tabindex="0">
+                <table id="discover-table" class="discover-table" role="table">
+                  <caption id="discover-caption">Screener results</caption>
+                  <thead role="rowgroup">
+                    <tr role="row">
+                      <th scope="col" data-sort="symbol"><button type="button" commandfor="discover-table" command="--sort">Asset</button></th>
+                      <th scope="col" data-sort="price"><button type="button" commandfor="discover-table" command="--sort">Price</button></th>
+                      <th scope="col" data-sort="change_pct" aria-sort="descending"><button type="button" commandfor="discover-table" command="--sort">Change %</button></th>
+                      <th scope="col" data-sort="market_cap"><button type="button" commandfor="discover-table" command="--sort">Market cap</button></th>
+                      <th scope="col" data-sort="pe_trailing"><button type="button" commandfor="discover-table" command="--sort">Trailing P/E</button></th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="screener-table-body" role="rowgroup"></tbody>
+                </table>
+              </div>
+              <footer class="discover-footer">
+                <p id="discover-currency-note">Prices and market caps use each asset's quote currency.</p>
+                <div role="group" aria-label="Export visible results">
+                  <button type="button" id="screener-export-csv-btn" class="discover-button" disabled>Export CSV</button>
+                  <button type="button" id="screener-export-json-btn" class="discover-button" disabled>Export JSON</button>
+                </div>
+              </footer>
+            </section>
           </div>
         </section>
 
@@ -804,7 +742,7 @@
                 <div class="tv-tb-divider"></div>
 
                 <!-- Interval Segmented Control (1m / 5m / 15m / 1h / 1D / 1W / 1M) -->
-                <div class="interval-segmented-control" id="interval-group">
+                <div class="interval-segmented-control" id="interval-group" role="group" aria-label="Chart timeframe">
                   <button class="interval-btn" data-interval="1m" title="1-Minute Intraday Bars">1m</button>
                   <button class="interval-btn" data-interval="5m" title="5-Minute Intraday Bars">5m</button>
                   <button class="interval-btn" data-interval="15m" title="15-Minute Intraday Bars">15m</button>
@@ -818,79 +756,85 @@
                 <div class="tv-tb-divider"></div>
 
                 <button class="tv-tb-btn" id="tv-tb-chart-type" data-type="candles" title="Chart Type: Candles">
-                  <span class="tv-tb-symbol" style="font-family: var(--font-mono); font-weight: 700; color: var(--text);">C</span>
+                  <span class="tv-tb-symbol" style="font-family: var(--font-mono); font-weight: 700; color: var(--text);">Candles</span>
                 </button>
+
+              </div>
+              <div class="tv-tb-actions">
+                <div class="tv-overlay-controls" role="group" aria-label="Chart overlays">
+                  <button class="tv-tb-btn" id="tv-indicators-menu-btn" title="Technical indicators">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                    </svg>
+                    <span>Indicators</span>
+                    <span class="tv-ind-badge" id="tv-ind-count">0</span>
+                  </button>
+
+                  <button class="tv-tb-btn active" id="tv-toggle-events-btn" aria-label="Events">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="12" cy="12" r="10"/>
+                      <polyline points="12 6 12 12 16 14"/>
+                    </svg>
+                    <span>Events</span>
+                  </button>
+                </div>
 
                 <div class="tv-tb-divider"></div>
 
-                <!-- Range Segmented Control (1D / 5D / 1M / 3M / 6M / YTD / 1Y / 5Y / All) -->
-                <div class="range-segmented-control" id="range-group">
-                  <button class="range-btn" data-range="1D" title="1 Day Range">1D</button>
-                  <button class="range-btn" data-range="5D" title="5 Days Range">5D</button>
-                  <button class="range-btn" data-range="1M" title="1 Month Range">1M</button>
-                  <button class="range-btn" data-range="3M" title="3 Months Range">3M</button>
-                  <button class="range-btn" data-range="6M" title="6 Months Range">6M</button>
-                  <button class="range-btn" data-range="ytd" title="Year to Date">YTD</button>
-                  <button class="range-btn" data-range="1y" title="1 Year Range">1Y</button>
-                  <button class="range-btn" data-range="5y" title="5 Years Range">5Y</button>
-                  <button class="range-btn" data-range="all" title="All Time">All</button>
-                </div>
+                <button type="button" class="tv-tb-btn" id="tv-volume-btn" aria-pressed="true">Volume</button>
+                <button type="button" class="tv-tb-btn" id="tv-measure-btn" aria-pressed="false"
+                  aria-controls="chart-measure-readout">Measure</button>
 
-              <div class="tv-tb-divider"></div>
-
-              <div class="tv-overlay-controls" role="group" aria-label="Chart overlays">
-                <button class="tv-tb-btn" id="tv-indicators-menu-btn" aria-label="Technical Indicators">
+                <button class="tv-tb-btn" id="tv-tb-alert-btn" aria-label="Create Alert">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
                   </svg>
-                  <span>Indicators</span>
-                  <span class="tv-ind-badge" id="tv-ind-count">0</span>
+                  <span>Alert</span>
                 </button>
 
-                <button class="tv-tb-btn active" id="tv-toggle-events-btn" aria-label="Toggle Corporate Event Markers">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="10"/>
-                    <polyline points="12 6 12 12 16 14"/>
+                <!-- Analyze Action Button -->
+                <button class="tv-tb-btn" id="tv-tb-analyze-btn" aria-label="Analyze chart">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M9 4h6M4 9v6M16 16l2 2M12 16l2-2"/>
                   </svg>
-                  <span>Events</span>
+                  <span>Analyze</span>
                 </button>
+
+                <button class="tv-tb-btn" type="button" id="chart-compare-btn" aria-controls="chart-tools-panel" aria-expanded="false">Compare</button>
+                <button class="tv-tb-btn" type="button" id="chart-tools-btn" aria-controls="chart-tools-panel" aria-expanded="false">Tools</button>
+
+                <div class="tv-tb-right">
+                  <!-- Fullscreen Button -->
+                  <button type="button" class="tv-tb-icon-btn" id="tv-fullscreen-btn" aria-label="Toggle Fullscreen" aria-pressed="false">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+                    </svg>
+                  </button>
+
+                  <!-- Sidebar Toggle Button -->
+                  <button class="tv-tb-icon-btn" id="tv-sidebar-toggle-btn" aria-label="Toggle Watchlist Sidebar">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                      <line x1="15" y1="3" x2="15" y2="21"/>
+                    </svg>
+                  </button>
+                </div>
               </div>
-
-              <div class="tv-tb-divider"></div>
-
-              <!-- Alert Button -->
-              <button class="tv-tb-btn" id="tv-tb-alert-btn" aria-label="Create Alert">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-                  <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                </svg>
-                <span>Alert</span>
-              </button>
-
-              <!-- Analyze Action Button -->
-              <button class="tv-tb-btn" id="tv-tb-analyze-btn" aria-label="Analysis Tools">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M9 4h6M4 9v6M16 16l2 2M12 16l2-2"/>
-                </svg>
-                <span>Analyze</span>
-              </button>
             </div>
 
-            <div class="tv-tb-right">
-              <!-- Fullscreen Button -->
-              <button class="tv-tb-icon-btn" id="tv-fullscreen-btn" aria-label="Toggle Fullscreen">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
-                </svg>
-              </button>
-
-              <!-- Sidebar Toggle Button -->
-              <button class="tv-tb-icon-btn" id="tv-sidebar-toggle-btn" aria-label="Toggle Watchlist Sidebar">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-                  <line x1="15" y1="3" x2="15" y2="21"/>
-                </svg>
-              </button>
+          <div class="chart-fullscreen-tools" id="chart-fullscreen-tools" role="toolbar"
+            focusgroup="toolbar wrap" aria-label="Fullscreen chart tools" aria-controls="tv-chart-container">
+            <div role="group" aria-label="Drawing tools">
+              <button type="button" class="tv-tb-btn" data-chart-drawing="fib" aria-pressed="false">Fibonacci</button>
+              <button type="button" class="tv-tb-btn" data-chart-drawing="ray" aria-pressed="false">Ray</button>
+              <button type="button" class="tv-tb-btn" data-chart-drawing="time" aria-pressed="false">Time marker</button>
+            </div>
+            <span role="separator" aria-orientation="vertical"></span>
+            <div role="group" aria-label="Drawing history and export">
+              <button type="button" class="tv-tb-btn" id="chart-undo" aria-disabled="true">Undo drawing</button>
+              <button type="button" class="tv-tb-btn" id="chart-redo" aria-disabled="true">Redo drawing</button>
+              <button type="button" class="tv-tb-btn" id="chart-download" aria-disabled="true">Export PNG</button>
             </div>
           </div>
 
@@ -898,7 +842,7 @@
           <div class="tv-workspace-body" id="tv-workspace-body">
             <!-- 1. Left Icon Rail (44px wide) -->
             <aside class="tv-left-rail" id="tv-left-rail">
-              <button class="tv-rail-btn active" id="tv-rail-crosshair" aria-label="Crosshair Mode">
+              <button class="tv-rail-btn active" id="tv-rail-crosshair" aria-label="Crosshair Mode" aria-pressed="true">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <circle cx="12" cy="12" r="8"/>
                   <line x1="12" y1="2" x2="12" y2="22"/>
@@ -925,6 +869,18 @@
                   <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
                 </svg>
               </button>
+              <button class="tv-rail-btn" type="button" data-chart-drawing="trend" aria-label="Draw trend line" title="Trend line" aria-pressed="false">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 18 12-12"/><circle cx="4" cy="20" r="2"/><circle cx="20" cy="4" r="2"/></svg>
+              </button>
+              <button class="tv-rail-btn" type="button" data-chart-drawing="level" aria-label="Draw price level" title="Price level" aria-pressed="false">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 12h18M16 7v10"/></svg>
+              </button>
+              <button class="tv-rail-btn" type="button" data-chart-drawing="box" aria-label="Draw rectangle" title="Rectangle" aria-pressed="false">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1"/></svg>
+              </button>
+              <button class="tv-rail-btn" type="button" id="chart-snap-btn" aria-label="Snap drawing to OHLC" title="Snap to OHLC" aria-pressed="true">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4h5v9a3 3 0 0 0 6 0V4h5v9a8 8 0 0 1-16 0zM4 8h5m6 0h5"/></svg>
+              </button>
             </aside>
 
             <!-- 2. Chart Canvas Viewport -->
@@ -936,10 +892,12 @@
                     <span class="tv-leg-sym" id="tv-leg-sym">TCS.NS</span>
                     <span class="tv-leg-interval" id="tv-leg-interval">1D</span>
                     <span class="tv-leg-range" id="tv-leg-range">1D</span>
+                    <span class="chart-legend-date" id="tv-leg-date"></span>
                     <span class="tv-leg-item"><span class="lbl">O</span> <span class="val" id="tv-leg-open">—</span></span>
                     <span class="tv-leg-item"><span class="lbl">H</span> <span class="val" id="tv-leg-high">—</span></span>
                     <span class="tv-leg-item"><span class="lbl">L</span> <span class="val" id="tv-leg-low">—</span></span>
                     <span class="tv-leg-item"><span class="lbl">C</span> <span class="val" id="tv-leg-close">—</span></span>
+                    <span id="tv-leg-provenance"></span>
                     <span class="tv-leg-change" id="tv-leg-change" title="Change from this candle’s open to close">—</span>
                   </div>
                   <div class="tv-legend-indicators" id="tv-legend-indicators">
@@ -952,7 +910,27 @@
                 <div class="chart-skeleton-shimmer" id="chart-skeleton-shimmer">
                   <div class="shimmer-pulse-text">Loading chart...</div>
                 </div>
-                <div id="tv-chart-container"></div>
+                <div id="tv-chart-container" role="group" aria-label="Price chart"></div>
+              </div>
+
+              <div class="chart-range-dock">
+                <div class="range-segmented-control" id="range-group" role="group" aria-label="Chart range">
+                  <button class="range-btn" data-range="1D" title="1 Day Range">1D</button>
+                  <button class="range-btn" data-range="5D" title="5 Days Range">5D</button>
+                  <button class="range-btn" data-range="1M" title="1 Month Range">1M</button>
+                  <button class="range-btn" data-range="3M" title="3 Months Range">3M</button>
+                  <button class="range-btn" data-range="6M" title="6 Months Range">6M</button>
+                  <button class="range-btn" data-range="ytd" title="Year to Date">YTD</button>
+                  <button class="range-btn" data-range="1y" title="1 Year Range">1Y</button>
+                  <button class="range-btn" data-range="5y" title="5 Years Range">5Y</button>
+                  <button class="range-btn" data-range="all" title="All Time">All</button>
+                </div>
+                <div class="chart-zoom-controls" role="group" aria-label="Chart zoom">
+                  <button type="button" class="tv-scale-btn" id="chart-zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+                  <button type="button" class="tv-scale-btn" id="chart-zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+                </div>
+                <output class="chart-measure-readout" id="chart-measure-readout" aria-live="polite" hidden></output>
+                <p class="chart-drawing-hint" id="chart-drawing-hint" role="status"></p>
               </div>
 
               <!-- 5. Bottom Status Bar (28px) -->
@@ -964,13 +942,27 @@
                 <div class="tv-bb-right">
                   <span class="tv-bb-tz" id="tv-bb-tz">UTC</span>
                   <span class="tv-bb-age" id="tv-bb-age" style="color: var(--text-dim); font-size: 11px; margin-right: 8px;">Updated —</span>
-                  <button class="tv-scale-btn" id="tv-latest-btn" title="Scroll to Latest Bar">Latest</button>
-                  <button class="tv-scale-btn" id="tv-reset-view-btn" title="Reset View & Scale">Reset</button>
-                  <button class="tv-scale-btn" id="tv-scale-log-btn" title="Toggle Logarithmic Scale">LOG</button>
-                  <button class="tv-scale-btn" id="tv-scale-pct-btn" title="Toggle Percentage Scale">%</button>
+                  <div class="tv-bb-controls" role="group" aria-label="Chart view and scale">
+                    <button type="button" class="tv-scale-btn" id="tv-latest-btn" title="Scroll to Latest Bar">Latest</button>
+                    <button type="button" class="tv-scale-btn" id="tv-reset-view-btn" title="Reset View & Scale">Reset</button>
+                    <button type="button" class="tv-scale-btn" id="tv-scale-log-btn" title="Toggle Logarithmic Scale">LOG</button>
+                    <button type="button" class="tv-scale-btn" id="tv-scale-pct-btn" title="Toggle Percentage Scale">%</button>
+                  </div>
                 </div>
               </div>
             </div>
+            <aside class="chart-tools-panel" id="chart-tools-panel" aria-labelledby="chart-tools-title" hidden>
+              <div class="chart-tools-heading">
+                <h2 id="chart-tools-title">Chart tools</h2>
+                <button class="tv-scale-btn" type="button" id="chart-tools-close" aria-label="Close chart tools">×</button>
+              </div>
+              <div class="chart-tools-tabs" role="group" aria-label="Chart tool views">
+                <button type="button" class="ghost-btn" data-chart-view="objects" aria-pressed="true">Objects</button>
+                <button type="button" class="ghost-btn" data-chart-view="context" aria-pressed="false">Context</button>
+                <button type="button" class="ghost-btn" data-chart-view="compare" aria-pressed="false">Compare</button>
+              </div>
+              <div class="chart-tools-body" id="chart-tools-body"></div>
+            </aside>
           </div>
         </div>
 
@@ -1057,13 +1049,73 @@
            WORKSPACE 4: COMPARE (PEER BENCHMARKING & MULTIPLES MATRIX)
            ===================================================================== -->
       <section class="workspace-view" id="workspace-compare" role="tabpanel" aria-labelledby="ws-btn-compare">
-        <div class="workspace-scroll-wrap">
+        <section id="compare-benchmark-pair" class="workspace-scroll-wrap benchmark-comparison" aria-labelledby="benchmark-pair-title" hidden>
+          <header class="benchmark-comparison-header">
+            <a href="#/markets">← Global benchmarks</a>
+            <h1 id="benchmark-pair-title" tabindex="-1">NIFTY 50 and SENSEX</h1>
+          </header>
+          <div class="benchmark-comparison-panel">
+            <div class="benchmark-comparison-toolbar">
+              <div>
+                <h2>Relative performance</h2>
+                <p>Each index starts at 100 on the first shared session.</p>
+              </div>
+              <div class="benchmark-comparison-periods" role="group" aria-label="Comparison period">
+                <button type="button" data-sessions="21" aria-pressed="false">21 sessions</button>
+                <button type="button" data-sessions="63" aria-pressed="true">63 sessions</button>
+                <button type="button" data-sessions="126" aria-pressed="false">126 sessions</button>
+              </div>
+            </div>
+            <div class="benchmark-comparison-state" id="pair-state">
+              <p id="pair-status" role="status">Loading daily closes…</p>
+              <button type="button" id="pair-retry" class="ghost-btn ghost-btn-sm" hidden>Retry</button>
+            </div>
+            <div id="pair-performance" hidden>
+              <div class="benchmark-comparison-board">
+                <div class="benchmark-comparison-plot">
+                  <canvas id="pair-canvas" aria-hidden="true"></canvas>
+                  <div class="benchmark-comparison-scrubber">
+                    <label for="pair-session">Inspect session</label>
+                    <input type="range" id="pair-session" min="0" max="1" value="1">
+                  </div>
+                </div>
+                <div class="benchmark-comparison-readout">
+                  <time id="pair-date"></time>
+                  <dl>
+                    <div><dt><span class="pair-line pair-line-nifty" aria-hidden="true"></span>NIFTY 50</dt><dd id="pair-nifty-return"></dd></div>
+                    <div><dt><span class="pair-line pair-line-sensex" aria-hidden="true"></span>SENSEX</dt><dd id="pair-sensex-return"></dd></div>
+                  </dl>
+                  <p id="pair-gap"></p>
+                </div>
+              </div>
+              <div class="benchmark-comparison-notes">
+                <p id="pair-source"></p>
+                <details>
+                  <summary>View session data</summary>
+                  <div class="pair-data-scroll" role="region" aria-label="Daily index returns" tabindex="0">
+                    <table class="peer-table" aria-label="Daily index returns">
+                      <thead><tr><th scope="col">Session</th><th scope="col">NIFTY 50</th><th scope="col">SENSEX</th></tr></thead>
+                      <tbody id="pair-history-rows"></tbody>
+                    </table>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+          <section class="benchmark-comparison-quotes" aria-labelledby="pair-quote-title">
+            <h2 id="pair-quote-title">Latest quotes</h2>
+            <table class="peer-table" aria-labelledby="benchmark-pair-title">
+              <thead><tr><th scope="col">Index</th><th scope="col">Last price</th><th scope="col">Session change</th></tr></thead>
+              <tbody id="pair-quote-rows"><tr><td colspan="3">Loading benchmark quotes…</td></tr></tbody>
+            </table>
+          </section>
+        </section>
+        <div class="workspace-scroll-wrap" id="compare-asset-workspace">
           <div class="workspace-header">
             <div class="workspace-title-row">
-              <h2 class="workspace-title">Peer Benchmarking &amp; Comparison</h2>
-              <span class="workspace-badge">Relative Valuation</span>
+              <h2 class="workspace-title">Compare assets</h2>
+              <a class="ghost-btn ghost-btn-sm benchmark-compare-link" href="#/compare/benchmarks/nifty-sensex">Compare NIFTY and SENSEX <span aria-hidden="true">↗</span></a>
             </div>
-            <p class="workspace-desc">Side-by-side comparative analysis of industry peers, relative alpha, normalized returns, and multi-asset correlation.</p>
           </div>
 
           <div class="ws-section-block">
@@ -1120,48 +1172,68 @@
            ===================================================================== -->
       <section class="workspace-view" id="workspace-research" role="tabpanel" aria-labelledby="ws-btn-research">
         <!-- Sub-Navigation Bar for Research Workspace -->
-        <div class="workspace-subnav" id="research-subnav">
-          <button class="ws-sub-btn active" data-research-tab="news" id="tab-res-news">View News</button>
-          <button class="ws-sub-btn" data-research-tab="earnings" id="tab-res-earnings">View Earnings</button>
-          <button class="ws-sub-btn" data-research-tab="whatchanged" id="tab-res-whatchanged">View Delta</button>
-          <button class="ws-sub-btn" data-research-tab="anomalies" id="tab-res-anomalies">View Anomalies</button>
-          <button class="ws-sub-btn" data-research-tab="lab" id="tab-res-lab">Explore Scenarios</button>
-          <button class="ws-sub-btn" data-research-tab="notebook" id="tab-res-notebook">View Notebook</button>
-          <button class="ws-sub-btn" data-research-tab="quality" id="tab-res-quality">View Data Quality</button>
-          <button class="ws-sub-btn" data-research-tab="report" id="tab-res-report">View Report</button>
+        <div class="workspace-subnav" id="research-subnav" role="tablist" aria-label="Research sections">
+          <button type="button" class="ws-sub-btn" data-research-tab="overview" id="tab-res-overview" role="tab" aria-selected="true" tabindex="0">Overview</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="news" id="tab-res-news" role="tab" aria-selected="false" tabindex="-1">News</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="earnings" id="tab-res-earnings" role="tab" aria-selected="false" tabindex="-1">Earnings</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="whatchanged" id="tab-res-whatchanged" role="tab" aria-selected="false" tabindex="-1">30-day changes</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="anomalies" id="tab-res-anomalies" role="tab" aria-selected="false" tabindex="-1">Anomalies</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="lab" id="tab-res-lab" role="tab" aria-selected="false" tabindex="-1">Scenarios</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="notebook" id="tab-res-notebook" role="tab" aria-selected="false" tabindex="-1">Notebook</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="quality" id="tab-res-quality" role="tab" aria-selected="false" tabindex="-1">Data quality</button>
+          <button type="button" class="ws-sub-btn" data-research-tab="report" id="tab-res-report" role="tab" aria-selected="false" tabindex="-1">Report</button>
         </div>
 
         <div class="workspace-scroll-wrap">
+          <div class="research-panel active" id="research-panel-overview" role="tabpanel" aria-labelledby="tab-res-overview" tabindex="0">
+            <header class="research-heading">
+              <h1 id="research-company">Research</h1>
+              <p id="research-identity"></p>
+            </header>
+            <p id="research-status" role="status">Loading company data...</p>
+            <dl class="research-facts" id="research-facts" hidden></dl>
+            <p class="research-source" id="research-source"></p>
+            <section class="research-quarter" id="research-latest-quarter" aria-labelledby="research-quarter-title" hidden>
+              <h2 id="research-quarter-title">Recent quarters</h2>
+              <table class="research-quarter-table" aria-labelledby="research-quarter-title">
+                <thead><tr><th scope="col">Period</th><th scope="col" id="research-quarter-revenue">Revenue</th><th scope="col">Net margin</th></tr></thead>
+                <tbody id="research-quarter-rows"></tbody>
+              </table>
+              <a id="research-earnings-link">See all quarters</a>
+            </section>
+            <button type="button" class="ghost-btn" id="research-retry" hidden>Retry research</button>
+          </div>
+
           <!-- SUB-PANEL: NEWS -->
-          <div class="research-panel active" id="panel-news">
+          <div class="research-panel" id="panel-news" role="tabpanel" aria-labelledby="tab-res-news" hidden>
             <div class="timeline-card-header">
-              <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Attributed News &amp; Corporate Announcements</h4>
+              <h2>Attributed news</h2>
             </div>
-            <div class="news-grid" id="news-container"></div>
+            <div class="news-grid" id="news-container"><p class="research-state">Loading attributed news...</p></div>
           </div>
 
           <!-- SUB-PANEL: EARNINGS & CORPORATE EVENTS -->
-          <div class="research-panel" id="panel-earnings">
+          <div class="research-panel" id="panel-earnings" role="tabpanel" aria-labelledby="tab-res-earnings" hidden>
             <div class="timeline-card-header">
-              <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Quarterly Earnings &amp; Operating Margins</h4>
+              <h2>Quarterly results</h2>
             </div>
-            <div class="timeline-table-wrapper" id="quarterly-earnings-container" style="margin-bottom: 20px;"></div>
+            <div class="timeline-table-wrapper" id="quarterly-earnings-container" role="region" aria-label="Quarterly results table" tabindex="0" style="margin-bottom: 20px;"><p class="research-state">Loading quarterly results...</p></div>
 
             <div class="timeline-card-header">
-              <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Corporate Actions &amp; Dividends</h4>
+              <h2>Corporate actions and dividends</h2>
             </div>
-            <div class="timeline-table-wrapper" id="corporate-events-container"></div>
+            <div class="timeline-table-wrapper" id="corporate-events-container"><p class="research-state">Loading corporate actions...</p></div>
           </div>
 
           <!-- SUB-PANEL: 30-DAY WHAT CHANGED -->
-          <div class="research-panel" id="panel-whatchanged">
+          <div class="research-panel" id="panel-whatchanged" role="tabpanel" aria-labelledby="tab-res-whatchanged" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">30-Day State Delta</h4>
             </div>
             <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px;">
               State delta comparing price regime, valuation multiples, technical momentum, and corporate actions across T vs T-30 days.
             </div>
-            <div class="dossier-grid" id="whatchanged-kpis-grid" style="margin-bottom: 20px;"></div>
+            <div class="dossier-grid" id="whatchanged-kpis-grid" style="margin-bottom: 20px;"><p class="research-state">No 30-day comparison available for this asset.</p></div>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Observations &amp; Events</h4>
             </div>
@@ -1169,18 +1241,18 @@
           </div>
 
           <!-- SUB-PANEL: ANOMALIES -->
-          <div class="research-panel" id="panel-anomalies">
+          <div class="research-panel" id="panel-anomalies" role="tabpanel" aria-labelledby="tab-res-anomalies" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Statistical &amp; Financial Anomalies</h4>
             </div>
             <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px;">
               Detection screening for earnings quality red flags, working capital divergence, balance sheet leverage changes, and volume anomalies.
             </div>
-            <div id="anomalies-list-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+            <div id="anomalies-list-container" style="display: flex; flex-direction: column; gap: 10px;"><p class="research-state">No anomaly results available for this asset.</p></div>
           </div>
 
           <!-- SUB-PANEL: SCENARIO LAB & BACKTEST -->
-          <div class="research-panel" id="panel-lab">
+          <div class="research-panel" id="panel-lab" role="tabpanel" aria-labelledby="tab-res-lab" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Hypothetical Valuation Scenarios</h4>
             </div>
@@ -1224,6 +1296,15 @@
                 <button id="run-backtest-btn" class="ws-tab-btn active" style="padding: 4px 12px;">Run Backtest</button>
               </div>
             </div>
+            <div class="lab-card-shell backtest-run" id="backtest-run" hidden>
+              <div class="backtest-run-header">
+                <strong id="backtest-run-state" role="status"></strong>
+                <span id="backtest-run-time"></span>
+                <button type="button" class="ghost-btn ghost-btn-sm" id="backtest-cancel" hidden>Cancel run</button>
+                <button type="button" class="ghost-btn ghost-btn-sm" id="backtest-latest" hidden>Jump to latest</button>
+              </div>
+              <div id="backtest-trace" tabindex="0" role="region" aria-label="Backtest steps"></div>
+            </div>
             <div class="lab-card-shell" id="backtest-results-container">
               <div style="text-align: center; color: var(--text-dim); font-size: 12px; padding: 16px;">
                 Click "Run Backtest" to simulate against historical price bars.
@@ -1232,7 +1313,7 @@
           </div>
 
           <!-- SUB-PANEL: RESEARCH NOTEBOOK -->
-          <div class="research-panel" id="panel-notebook">
+          <div class="research-panel" id="panel-notebook" role="tabpanel" aria-labelledby="tab-res-notebook" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Research Notes: <span id="notebook-asset-title">TCS.NS</span></h4>
               <button id="export-notebook-btn" class="ws-tab-btn active" style="padding: 4px 12px;">Export Markdown</button>
@@ -1260,15 +1341,15 @@
           </div>
 
           <!-- SUB-PANEL: DATA QUALITY -->
-          <div class="research-panel" id="panel-quality">
+          <div class="research-panel" id="panel-quality" role="tabpanel" aria-labelledby="tab-res-quality" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Data Provenance &amp; Verification</h4>
             </div>
-            <div class="dossier-grid" id="data-quality-grid"></div>
+            <div class="dossier-grid" id="data-quality-grid"><p class="research-state">No data quality report available for this asset.</p></div>
           </div>
 
           <!-- SUB-PANEL: ONE-CLICK REPORT -->
-          <div class="research-panel" id="panel-report">
+          <div class="research-panel" id="panel-report" role="tabpanel" aria-labelledby="tab-res-report" hidden>
             <div class="timeline-card-header">
               <h4 style="font-size: 13px; font-weight: 600; color: var(--text);">Institutional Research Report</h4>
               <div style="display: flex; gap: 8px;">
@@ -1277,6 +1358,7 @@
               </div>
             </div>
             <div class="lab-card-shell">
+              <div id="report-quote-provenance" class="report-quote-provenance"></div>
               <div id="report-rendered-preview" style="font-family: var(--font-sans); color: var(--text); font-size: 13px; line-height: 1.6; white-space: pre-wrap;">
                 Generating research report...
               </div>
@@ -1290,9 +1372,9 @@
            ===================================================================== -->
       <section class="workspace-view" id="workspace-monitor" role="tabpanel" aria-labelledby="ws-btn-monitor">
         <!-- Sub-Navigation Bar for Monitor Workspace -->
-        <div class="workspace-subnav" id="monitor-subnav">
-          <button class="ws-sub-btn active" data-monitor-tab="watchlist" id="tab-mon-watchlist">Watchlists</button>
-          <button class="ws-sub-btn" data-monitor-tab="alerts" id="tab-mon-alerts">Alerts Center</button>
+        <div class="workspace-subnav" id="monitor-subnav" role="group" aria-label="Monitor views">
+          <button class="ws-sub-btn active" data-monitor-tab="watchlist" id="tab-mon-watchlist">Watchlist</button>
+          <button class="ws-sub-btn" data-monitor-tab="alerts" id="tab-mon-alerts">Alerts</button>
         </div>
 
         <div class="workspace-scroll-wrap">
@@ -1300,18 +1382,18 @@
           <div class="monitor-panel active" id="monitor-panel-watchlist">
             <div class="workspace-header">
               <div class="workspace-title-row">
-                <h2 class="workspace-title">Active Watchlist Workstation</h2>
+                <h2 class="workspace-title" id="monitor-watchlist-title">Watchlist</h2>
                 <div class="watchlist-actions-bar">
                   <button id="ws-export-watchlist-btn" class="wl-btn">Export Backup</button>
-                  <label for="ws-import-watchlist-input" class="wl-btn" style="cursor: pointer;">Import</label>
+                  <button type="button" id="ws-import-watchlist-btn" class="wl-btn">Import</button>
                   <input type="file" id="ws-import-watchlist-input" accept=".json,.csv" style="display:none;" />
                   <button id="ws-clear-watchlist-btn" class="wl-btn wl-btn-danger">Clear All</button>
                 </div>
               </div>
-              <p class="workspace-desc">Persistent local portfolio watchlists with real-time price updates and cross-asset telemetry.</p>
+              <p class="workspace-desc">Assets saved in this browser.</p>
             </div>
 
-            <div id="workspace-watchlist-container" class="workspace-watchlist-container">
+            <div id="workspace-watchlist-container" class="workspace-watchlist-container" role="region" aria-labelledby="monitor-watchlist-title" tabindex="0">
               <!-- Rendered via JavaScript -->
             </div>
           </div>
@@ -1398,7 +1480,7 @@
   <footer id="mara-status-bar" class="mara-status-bar">
     <div class="status-bar-center">
       <div class="status-bar-item">
-        <span>ACTIVE WORKSTATION: <strong id="status-active-ws" style="color: var(--accent);">MARKETS</strong></span>
+        <span><strong id="status-active-ws" style="color: var(--accent);">MARKETS</strong></span>
       </div>
     </div>
 
@@ -1420,11 +1502,11 @@
 
     <!-- Local Watchlist & Alerts Right Sidebar Drawer -->
     <div id="watchlist-backdrop" class="watchlist-backdrop"></div>
-    <aside id="watchlist-drawer" class="watchlist-drawer">
+    <aside id="watchlist-drawer" class="watchlist-drawer" aria-label="Watchlist and alerts" inert>
       <div class="watchlist-drawer-header">
         <div class="tv-drawer-tabs">
-          <button class="tv-drawer-tab-btn active" id="drawer-tab-watchlist">Watchlist</button>
-          <button class="tv-drawer-tab-btn" id="drawer-tab-alerts">Alerts</button>
+          <button class="tv-drawer-tab-btn active" id="drawer-tab-watchlist" aria-pressed="true" aria-controls="tv-drawer-view-watchlist">Watchlist</button>
+          <button class="tv-drawer-tab-btn" id="drawer-tab-alerts" aria-pressed="false" aria-controls="tv-drawer-view-alerts">Alerts</button>
         </div>
         <button id="close-watchlist-drawer-btn" class="close-drawer-btn" aria-label="Close watchlist drawer">✕</button>
       </div>
@@ -1432,102 +1514,47 @@
       <!-- VIEW 1: WATCHLIST & INSPECTOR -->
       <div id="tv-drawer-view-watchlist" class="tv-drawer-view active">
         <!-- Active Asset Telemetry Card -->
-        <div class="drawer-section drawer-telemetry-section">
+        <div class="drawer-section drawer-telemetry-section" id="drawer-asset-telemetry" hidden>
           <div class="drawer-section-header">
             <span class="drawer-section-title">ACTIVE TELEMETRY</span>
             <div class="drawer-prov-badge">
               <span class="prov-dot"></span>
-              <span id="provenance-source">Direct NSE</span>
-              <span id="provenance-status" style="display:none;">Live</span>
+              <span id="provenance-source"></span>
+              <span id="provenance-status" style="display:none;"></span>
               <span id="provenance-timestamp" style="display:none;">—</span>
             </div>
           </div>
           <div class="drawer-meta-line">
-            <span id="stock-sector">Information Technology</span>
+            <span id="stock-sector"></span>
             <span class="meta-dot">·</span>
-            <span id="stock-mcap">₹14.2 Lakh Cr</span>
+            <span id="stock-mcap"></span>
           </div>
           <div class="drawer-kpi-grid">
             <div class="drawer-kpi-cell">
               <span class="kpi-label">RSI (14)</span>
-              <strong class="kpi-val" id="snapshot-rsi">56.4</strong>
+              <strong class="kpi-val" id="snapshot-rsi"></strong>
             </div>
             <div class="drawer-kpi-cell">
               <span class="kpi-label">Trend 50/200</span>
-              <strong class="kpi-val" id="snapshot-trend">Above 50/200</strong>
+              <strong class="kpi-val" id="snapshot-trend"></strong>
               <span id="snapshot-trend-detail" style="display:none;"></span>
             </div>
             <div class="drawer-kpi-cell">
               <span class="kpi-label">1M Return</span>
-              <strong class="kpi-val chg-up" id="snapshot-return-1m">+3.4%</strong>
+              <strong class="kpi-val" id="snapshot-return-1m"></strong>
             </div>
             <div class="drawer-kpi-cell">
               <span class="kpi-label">3M Return</span>
-              <strong class="kpi-val chg-up" id="snapshot-return-3m">+8.2%</strong>
+              <strong class="kpi-val" id="snapshot-return-3m"></strong>
             </div>
             <div class="drawer-kpi-cell">
               <span class="kpi-label">1Y Max DD</span>
-              <strong class="kpi-val chg-down" id="snapshot-drawdown">−6.2%</strong>
+              <strong class="kpi-val" id="snapshot-drawdown"></strong>
             </div>
           </div>
         </div>
 
-        <!-- Market Benchmarks Section -->
-        <div class="drawer-section drawer-benchmarks-section">
-          <div class="drawer-section-header">
-            <span class="drawer-section-title">GLOBAL BENCHMARKS</span>
-          </div>
-          <div class="drawer-benchmarks-list">
-            <div class="ticker-tape-track" id="ticker-tape-track">
-              <!-- Pre-hydrated realistic index quotes -->
-              <div class="tape-item" data-symbol="^NSEI">
-                <span class="tape-sym">NIFTY 50</span>
-                <span class="tape-val" id="hero-price">₹22,421.95</span>
-                <span class="tape-chg chg-down" id="hero-change-badge"><span id="hero-change">−0.88%</span></span>
-              </div>
-              <div class="tape-item" data-symbol="^BSESN">
-                <span class="tape-sym">SENSEX</span>
-                <span class="tape-val">71,909.70</span>
-                <span class="tape-chg chg-down">−0.79%</span>
-              </div>
-              <div class="tape-item" data-symbol="^NSEBANK">
-                <span class="tape-sym">BANK NIFTY</span>
-                <span class="tape-val">54,450.75</span>
-                <span class="tape-chg chg-down">−0.33%</span>
-              </div>
-              <div class="tape-item" data-symbol="^GSPC">
-                <span class="tape-sym">S&P 500</span>
-                <span class="tape-val">5,751.20</span>
-                <span class="tape-chg chg-down">−0.25%</span>
-              </div>
-              <div class="tape-item" data-symbol="^IXIC">
-                <span class="tape-sym">NASDAQ</span>
-                <span class="tape-val">18,189.50</span>
-                <span class="tape-chg chg-up">+0.24%</span>
-              </div>
-              <div class="tape-item" data-symbol="^FTSE">
-                <span class="tape-sym">FTSE 100</span>
-                <span class="tape-val">8,250.40</span>
-                <span class="tape-chg chg-down">−0.86%</span>
-              </div>
-              <div class="tape-item" data-symbol="^N225">
-                <span class="tape-sym">NIKKEI 225</span>
-                <span class="tape-val">38,720.50</span>
-                <span class="tape-chg chg-up">+1.12%</span>
-              </div>
-            </div>
-          </div>
-          <!-- Hidden hooks to maintain background telemetry compatibility -->
-          <div style="display:none;" id="hero-hidden-hooks">
-            <span id="hero-name">NIFTY 50</span>
-            <span id="hero-high">₹22,610.60</span>
-            <span id="hero-low">₹22,217.30</span>
-            <span id="hero-source">Direct NSE</span>
-            <div id="hero-range-dot"></div>
-            <div id="hero-range-fill"></div>
-          </div>
-          <div id="macro-cards-container" aria-label="Macro asset category cards" role="region"></div>
-        </div>
+
 
         <!-- Saved Watchlist Section -->
         <div class="drawer-section drawer-watchlist-section">
@@ -1586,30 +1613,95 @@
     </aside>
 
 
+    <template id="stock-directory-template">
+      <header class="stock-directory-header">
+        <div>
+          <h2 tabindex="-1">Listed stocks</h2>
+          <p data-listing-status role="status">Loading listing directory…</p>
+        </div>
+        <details class="stock-directory-sources">
+          <summary>Listing sources</summary>
+          <p data-listing-date></p>
+          <ul data-listing-sources></ul>
+        </details>
+      </header>
+      <div class="stock-directory-controls">
+        <label class="discover-field">Search listed stocks
+          <input type="search" class="screener-input" data-listing-search autocomplete="off" placeholder="Company, ticker, or exchange">
+        </label>
+        <label class="discover-field">Listing market
+          <select class="screener-select" data-listing-market><option value="">All markets</option></select>
+        </label>
+        <label class="discover-field">Order listings
+          <select class="screener-select" data-listing-sort>
+            <option value="name">Company A–Z</option>
+            <option value="symbol">Ticker A–Z</option>
+          </select>
+        </label>
+        <label class="discover-field" data-listing-coverage-filter hidden>Coverage
+          <select class="screener-select" data-listing-coverage>
+            <option value="all">All listings</option>
+            <option value="chart">With synthetic quote and chart</option>
+          </select>
+        </label>
+      </div>
+      <div data-listing-error class="stock-directory-message" hidden>
+        <p>Could not load the listing directory.</p>
+        <button type="button" class="discover-button" data-listing-retry>Retry directory</button>
+      </div>
+      <p data-listing-empty class="stock-directory-message" hidden>No stocks match your search.</p>
+      <div class="stock-directory-footer" data-listing-footer hidden>
+        <div class="stock-directory-quote-tools">
+          <button type="button" class="discover-button" data-listing-quotes>Load page quotes</button>
+          <span data-listing-quote-status role="status"></span>
+        </div>
+        <nav aria-label="Stock directory pages">
+          <button type="button" class="discover-button" data-listing-prev>Previous</button>
+          <span data-listing-page></span>
+          <button type="button" class="discover-button" data-listing-next>Next</button>
+        </nav>
+      </div>
+      <div class="stock-directory-table-wrap" role="region" aria-label="Listed stock results" tabindex="0" data-listing-table hidden>
+        <table class="discover-table stock-directory-table" role="table">
+          <caption>Stocks listed in the directory</caption>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col">Company</th>
+              <th scope="col">Exchange</th>
+              <th scope="col">Last price</th>
+              <th scope="col">Change %</th>
+              <th scope="col">Quote coverage</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup"></tbody>
+        </table>
+      </div>
+    </template>
+
     <!-- Technical Indicator Picker Modal -->
     <div class="tv-modal-backdrop" id="tv-indicator-picker-backdrop"></div>
-    <div class="tv-modal" id="tv-indicator-picker-modal">
+    <div class="tv-modal" id="tv-indicator-picker-modal" aria-labelledby="tv-indicator-picker-title">
       <div class="tv-modal-header">
         <div class="tv-modal-title-row">
           <div class="tv-modal-title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
             </svg>
-            <span>Technical Indicators</span>
+            <span id="tv-indicator-picker-title">Technical indicators</span>
           </div>
-          <button class="tv-modal-close-btn" id="close-indicator-picker-btn" title="Close">✕</button>
+          <button class="tv-modal-close-btn" id="close-indicator-picker-btn" type="button" aria-label="Close indicators">✕</button>
         </div>
         <div class="tv-ind-search-box">
-          <label for="tv-ind-search-input" class="auth-field-label" style="margin: 0 0 4px;">Search Indicators</label>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"/>
             <line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
-          <input type="text" id="tv-ind-search-input" placeholder="Search indicators by name or symbol (e.g. RSI, MACD, Bollinger)..." autocomplete="off" />
-          <button class="tv-ind-clear-search-btn" id="tv-ind-clear-search" style="display: none;">✕</button>
+          <input type="search" id="tv-ind-search-input" aria-label="Search indicators" placeholder="Search by name or abbreviation" autocomplete="off" />
+          <button type="button" class="tv-ind-clear-search-btn" id="tv-ind-clear-search" aria-label="Clear indicator search" style="display: none;">✕</button>
         </div>
-        <div class="tv-ind-tabs" id="tv-ind-category-tabs">
-          <button class="tv-ind-tab active" data-category="all">All (37)</button>
+        <div class="tv-ind-tabs" id="tv-ind-category-tabs" role="group" aria-label="Indicator categories">
+          <button class="tv-ind-tab active" data-category="all" aria-pressed="true">All (<span id="tv-ind-library-count"></span>)</button>
+          <button class="tv-ind-tab" data-category="advanced" aria-pressed="false">Advanced</button>
           <button class="tv-ind-tab" data-category="favorites">
             <svg class="star-icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
             Favorites (<span id="tv-fav-count">0</span>)
@@ -1621,6 +1713,7 @@
           <button class="tv-ind-tab" data-category="volume">Volume</button>
           <button class="tv-ind-tab" data-category="active">Active (<span id="tv-active-tab-count">0</span>)</button>
         </div>
+        <p id="tv-ind-search-status" class="tv-ind-search-status" role="status"></p>
       </div>
       <div class="tv-modal-body" id="tv-indicator-list">
         <!-- Rendered dynamically via JavaScript -->
@@ -1629,21 +1722,21 @@
 
     <!-- Indicator Settings (Parameters) Modal -->
     <div class="tv-modal-backdrop" id="tv-indicator-settings-backdrop"></div>
-    <div class="tv-modal tv-modal-sm" id="tv-indicator-settings-modal">
+    <form class="tv-modal tv-modal-sm" id="tv-indicator-settings-modal" role="dialog" aria-labelledby="tv-ind-settings-title">
       <div class="tv-modal-header">
         <div class="tv-modal-title-row">
           <div class="tv-modal-title" id="tv-ind-settings-title">Indicator Settings</div>
-          <button class="tv-modal-close-btn" id="close-indicator-settings-btn" title="Close">✕</button>
+          <button type="button" class="tv-modal-close-btn" id="close-indicator-settings-btn" aria-label="Close indicator settings">✕</button>
         </div>
       </div>
       <div class="tv-modal-body" id="tv-ind-settings-body">
         <!-- Parameter inputs rendered dynamically -->
       </div>
       <div class="tv-modal-footer">
-        <button class="tv-btn tv-btn-secondary" id="tv-ind-settings-reset">Reset to Defaults</button>
-        <button class="tv-btn tv-btn-primary" id="tv-ind-settings-save">Apply</button>
+        <button type="button" class="tv-btn tv-btn-secondary" id="tv-ind-settings-reset">Reset to defaults</button>
+        <button type="submit" class="tv-btn tv-btn-primary" id="tv-ind-settings-save">Apply</button>
       </div>
-    </div>
+    </form>
 
     <script type="module" src="/src/main.js"></script>
   </body>

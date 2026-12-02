@@ -16,13 +16,10 @@ jobs:
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
     steps:
       - name: Record lightweight Supabase database activity
+        if: ${{ env.SUPABASE_URL != '' && env.SUPABASE_KEY != '' }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$SUPABASE_URL" || -z "$SUPABASE_KEY" ]]; then
-            echo "ERROR: SUPABASE_URL and SUPABASE_KEY repository secrets are required."
-            exit 1
-          fi
 
           STATUS=$(curl -sS --max-time 20 -o /tmp/mara-supabase-ping.txt -w "%{http_code}" \
             -X POST "${SUPABASE_URL%/}/rest/v1/rpc/mara_healthcheck" \
@@ -37,18 +34,10 @@ jobs:
           echo "Supabase health query returned 1."
 
       - name: Schedule backend cache refresh
-        if: always()
+        if: ${{ always() && env.BACKEND_API_URL != '' && env.INTERNAL_REFRESH_SECRET != '' }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$BACKEND_API_URL" ]]; then
-            echo "ERROR: BACKEND_API_URL repository secret must be set to the FastAPI origin."
-            exit 1
-          fi
-          if [[ -z "$INTERNAL_REFRESH_SECRET" ]]; then
-            echo "ERROR: INTERNAL_REFRESH_SECRET repository secret is not set."
-            exit 1
-          fi
 
           STATUS=$(curl -sS --max-time 20 -o /tmp/mara-cache-ping.txt -w "%{http_code}" \
             -X POST "${BACKEND_API_URL%/}/internal/refresh-cache" \
